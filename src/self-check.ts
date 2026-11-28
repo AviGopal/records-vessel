@@ -345,12 +345,19 @@ export const topologyExpansionGapsOf = (
   const out: Array<Record<string, unknown>> = []
 
   // Signal 1: Unserved non-constitutional shape across >= 3 distinct root episodes.
+  const channelTransports = new Set<string>(["llm_completion"])
+  for (const r of rows) {
+    if (r.shape !== "channel" || r.role !== OWNER || r.retired === true || !Array.isArray(r.calls)) continue
+    for (const c of r.calls as Array<{ pointer?: { type?: unknown } }>) {
+      if (typeof c?.pointer?.type === "string" && c.pointer.type !== "") channelTransports.add(c.pointer.type)
+    }
+  }
   const unservedDemands = new Map<string, { roots: Set<string>; refIds: string[] }>()
   for (const r of rows) {
     if (r.shape !== FAILURE || r.role !== WALK || r.kind !== undefined || r.waits_for === "person") continue
     if (typeof r.unserved !== "string" || r.unserved.trim() === "") continue
     const tok = r.unserved.trim().split(/[\s:(]/)[0] ?? ""
-    if (tok === "" || tok === "protect_list" || tok.includes("/") || CONSTITUTIONAL_TARGETS.has(tok)) continue
+    if (tok === "" || tok === "protect_list" || tok.includes("/") || CONSTITUTIONAL_TARGETS.has(tok) || channelTransports.has(tok)) continue
     const rootId = typeof r.root === "string"
       ? r.root
       : typeof sels.get(String(r.selection_ref))?.root === "string"

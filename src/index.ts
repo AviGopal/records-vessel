@@ -7,9 +7,9 @@ import { foldFrom, tally } from "./fold"
 import { beat, register } from "./heartbeat"
 import { DISCOVERY_RESOLVE, HEALTH, SERVE } from "./routes"
 import { onServeError } from "./serve-error"
-import { GAP, OPERATOR, OUTCOME, OWNER, PEER, PERSON, POSTERIOR, RECORD_LAPSED, RECORD_READ, RECORD_SUMMARY, RECORD_WAIT, RECORD_WAIT_EXACT, RECORD_WRITE, UNMARKED } from "./shapes"
+import { FAILURE, GAP, GAP_OBSERVATION, HOP, OPERATOR, OUTCOME, OWNER, PEER, PERSON, POSTERIOR, RECORD_LAPSED, RECORD_READ, RECORD_SUMMARY, RECORD_WAIT, RECORD_WAIT_EXACT, RECORD_WRITE, SELECTION, STABILITY, UNMARKED } from "./shapes"
 import { dispatch } from "./dispatch"
-import { type Query, lapsed, lastSeq, rows, serveRead, unnarrowed, waitAsked, waitExact, write } from "./store"
+import { type Query, isViewWriteBack, lapsed, lastSeq, rows, serveRead, unnarrowed, waitAsked, waitExact, write } from "./store"
 
 type Pointer = Query & {
   type: string
@@ -93,10 +93,15 @@ const HANDLERS = new Map<string, Handler>([
       // A person's key from another node of this org: written below, as a person's key on this node is.
     }
     if (!who.self) {
-      // A gap is a detector's observation on this node. Under a person's key it would be stamped a person row, an open
-      // request the walk would work: a forged ask. Only the node's own key writes one.
-      if (String(p.row?.shape) === GAP) {
-        return fail(403, "a gap row is written only under the node's own key")
+      const s = String(p.row?.shape)
+      const rowObj = typeof p.row === "object" && p.row !== null ? p.row as Record<string, unknown> : {}
+      if (!isViewWriteBack(rowObj)) {
+        if (s === GAP) {
+          return fail(403, "a gap row is written only under the node's own key")
+        }
+        if (s === GAP_OBSERVATION || s === STABILITY || s === HOP || s === SELECTION || s === FAILURE) {
+          return fail(403, `shape ${s} is written only under the node's own key`)
+        }
       }
       // A person's row only under a key identity marks as a person's own; an operator's only under a key it marks as an
       // operator's (its asks are asks, never a person's verdict). Any other key (unclassified, a peer's, an agent's

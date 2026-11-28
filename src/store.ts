@@ -5,9 +5,9 @@ import { DATA_DIR, VESSEL_ID } from "./config"
 import { checker, GRADUATE_PREFIX, graduationGapsOf, TOPOLOGY_PREFIX, topologyExpansionGapsOf } from "./self-check"
 import { rowsIn } from "./rows-file"
 import { CONSTITUTIONAL_TARGETS, deadlineAsks, declaredAsks, exogenous, isAsk, OWNER_SHAPES } from "./asks"
-import { LAPSE, allTemplateOwnStats, blames, contextUseGrades, gapClosures, grades, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing, useGrades } from "./fold"
+import { LAPSE, allTemplateOwnStats, blames, computeStability, contextUseGrades, gapClosures, gapObservations, grades, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing, useGrades } from "./fold"
 import {
-  ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, FAILURE_RULE, INFRA_WINDOW, GAP, HOLD_FACT, HOP, OPERATOR, OUTCOME, OWNER, PERSON, PRIOR, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_SCHEMA, SHAPE_DESCRIPTION, TREATED, WALK, PERSON_WAIT, ASK_STATE, WAIT_BOUND,
+  ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, FAILURE_RULE, INFRA_WINDOW, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OPERATOR, OUTCOME, OWNER, PERSON, PRIOR, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_SCHEMA, SHAPE_DESCRIPTION, STABILITY, TREATED, WALK, PERSON_WAIT, ASK_STATE, WAIT_BOUND,
 } from "./shapes"
 
 export type Row = { shape: string; id: string; seq: number; t: string; writer: string; role: string; input_refs: string[]; [k: string]: unknown }
@@ -70,6 +70,10 @@ export const FIELDS_OMITTED = "fields_omitted"
 // write (index.ts), on a person's row only, and absent when identity named none (never the keyId in its place). A value
 // a sender put in its row is never stored as given: it is dropped from every row, whoever wrote it.
 export const USER_ID = "user_id"
+export const isViewWriteBack = (body: Record<string, unknown>): boolean => {
+  const meta = typeof body.meta === "object" && body.meta !== null ? body.meta as Record<string, unknown> : {}
+  return READ_AS_FACT in body || READ_AS_FACT in meta || FIELDS_OMITTED in body || FIELDS_OMITTED in meta
+}
 export const write = (body: Record<string, unknown>, writer: string, role: string, user?: string): { status: number; body: unknown } => {
   const meta = typeof body.meta === "object" && body.meta !== null ? body.meta as Record<string, unknown> : {}
   if (READ_AS_FACT in body || READ_AS_FACT in meta) {
@@ -83,6 +87,12 @@ export const write = (body: Record<string, unknown>, writer: string, role: strin
   }
   if (String(body.shape) === ASK_STATE) {
     return { status: 400, body: { failure: { status: 400, body: `${ASK_STATE}: derived on read from the rows on each open ask, never written` } } }
+  }
+  if (String(body.shape) === STABILITY) {
+    return { status: 400, body: { failure: { status: 400, body: `${STABILITY}: derived by records, never written` } } }
+  }
+  if (String(body.shape) === GAP_OBSERVATION && role !== WALK) {
+    return { status: 403, body: { failure: { status: 403, body: `${GAP_OBSERVATION}: recorded only by the walk` } } }
   }
   if (OWNER_SHAPES.has(String(body.shape))) {
     const openTopology = role === DESCRIBED && (
@@ -241,6 +251,15 @@ const factRowOf = (r: Row, facts: Fact[]): Fact | undefined => {
 }
 const factOf = (r: Row, facts: Fact[]): Record<string, unknown> | undefined => factRowOf(r, facts)?.fact
 
+const verifiedClosureIds = (all: Row[], atSeq: number): Set<string> => {
+  const obs = gapObservations(all, atSeq, atSeq).filter((g) => g.by === DETECTOR)
+  const failedEpKeys = new Set(obs.filter((g) => g.ok && g.r === 0).map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
+  return new Set([
+    ...gapClosures(all, atSeq, atSeq).filter((g) => g.ok && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey))),
+    ...obs.filter((g) => g.ok && g.r === 1),
+  ].map((g) => g.id))
+}
+
 const openGaps = (from: Row[]): Row[] => {
   const latest = new Map<string, Row>()
   for (const r of from.filter((x) => x.shape === GAP && x.role === DETECTOR && x.gap_id !== undefined)) latest.set(String(r.gap_id), r)
@@ -280,7 +299,7 @@ const openGaps = (from: Row[]): Row[] => {
   // Bounded 1-selection post-close extraction window: a gap closed via a credited detector closure (git_land) stays
   // open for at most one post-close selection (e.g., template extraction), then exits immediately.
   const head = from.reduce((m, r) => Math.max(m, r.seq), 0)
-  const okClosures = new Set(gapClosures(from, head, head).filter((g) => g.ok).map((g) => g.id))
+  const okClosures = verifiedClosureIds(from, head)
   const creditedClosed = closedCandidates.filter((r) => okClosures.has(r.id))
   if (creditedClosed.length === 0) return open
   const byGap = new Map<string, Row[]>()
@@ -463,7 +482,7 @@ const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, 
   const done = new Set(standing(rows, seq, seq).filter((k) => k.r === 1 && k.by === PERSON)
     .flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
   const episodeKey = new Map<string, string>()
-  const okClosures = new Set(gapClosures(rows, seq, seq).filter((g) => g.ok).map((g) => g.id))
+  const okClosures = verifiedClosureIds(rows, seq)
   if (okClosures.size > 0) {
     const byGap = new Map<string, Row[]>()
     for (const r of rows) {
@@ -473,7 +492,13 @@ const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, 
     for (const gs of byGap.values()) {
       let open: string[] = []
       for (const c of [...gs].sort((a, b) => a.seq - b.seq)) {
-        if (c.status === "open") { open.push(c.id); continue }
+        if (c.status === "open") {
+          open.push(c.id)
+          if (okClosures.has(c.id)) {
+            for (const id of open) { done.add(id); episodeKey.set(id, c.id) }
+          }
+          continue
+        }
         if (open.length > 0 && okClosures.has(c.id)) {
           for (const id of open) { done.add(id); episodeKey.set(id, c.id) }
           done.add(c.id)
@@ -693,8 +718,10 @@ const rhythmTemplates = (): Set<string> => {
 
 export const episode = (w: string): Row[] => {
   const [root] = openRoots(w)
+  const st = computeStability(rows)
   const keep = new Set([...(root ? rootRows(w, [root])[0]! : []), ...shared(w)].map((r) => r.id))
-  return rows.filter((r) => keep.has(r.id))
+  const out = rows.filter((r) => keep.has(r.id))
+  return st === undefined ? out : [...out, st]
 }
 
 // Every open root with its own rows, oldest first, and the rows they share listed once: which request to work is the
@@ -723,7 +750,9 @@ export const episodes = (w: string, beside = false): { shared: Row[]; roots: Arr
   const dues = (rs: Row[]): number[] => [...rs].sort((x, y) => x.seq - y.seq)
     .filter((r) => deadlineAsks(r, (id) => byId.get(id), declared).length > 0)
     .map((r) => Number(r.at))
-  return { shared: shared(w), roots: roots.map((root, i) => ({ root, rows: found[i]!, awaits: root.shape !== ARM, dues: dues(found[i]!) })) }
+  const st = computeStability(rows)
+  const baseShared = shared(w)
+  return { shared: st === undefined ? baseShared : [...baseShared, st], roots: roots.map((root, i) => ({ root, rows: found[i]!, awaits: root.shape !== ARM, dues: dues(found[i]!) })) }
 }
 
 // Answers the first row scan finds, rescanning on every write. Given a deadline it answers null at that time and
@@ -1152,6 +1181,10 @@ export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes
   if (q.shape === PERSON_WAIT) {
     const waits = openPersonWaits(rows)
     return q.limit === undefined ? waits : waits.slice(-q.limit)
+  }
+  if (q.shape === STABILITY) {
+    const st = computeStability(rows)
+    return st === undefined ? [] : [st]
   }
   // Where each open ask stands: derived from the rows on its root, never a stored row (openAskStates). where narrows it by
   // the row's own fields (an asker's own asks: where {asker}).

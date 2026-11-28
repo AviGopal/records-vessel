@@ -54,6 +54,8 @@ export const HOLD_FACT = "hold_fact"
 export const WAIT_BOUND = "wait_bound"
 // A detector's observation that a check failed or stopped failing.
 export const GAP = "gap"
+export const GAP_OBSERVATION = "gapObservation"
+export const STABILITY = "stability"
 // Who writes a gap: a check the node runs (pull-sync's failing-test generator among them), under the node's own key.
 export const DETECTOR = "detector"
 export const ARM = "arm"
