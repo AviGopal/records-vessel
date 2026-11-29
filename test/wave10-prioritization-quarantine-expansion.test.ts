@@ -11,7 +11,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as F from "../src/fold"
-import { GRADUATE_PREFIX, TOPOLOGY_PREFIX, graduationGapsOf, topologyExpansionGapsOf } from "../src/self-check"
 import type { Row } from "../src/store"
 
 const WALK = "walk-test"
@@ -113,7 +112,7 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
     expect(mfs.some((m) => m.key === `none|${sReqReopened.id}`)).toBe(true)
   })
 
-  test("[MUST-FAIL] isCleanEarnedTemplate quarantines malformed templates and store.episodes enforces fresh cap, dedup, and negative-lift retirement", async () => {
+  test("[MUST-FAIL] store.episodes enforces retired exclusion, fresh cap, dedup, and negative-lift retirement", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rec-w10-store-"))
     const keys = ["RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "RECORDS_DATA_DIR", "IDENTITY_VESSEL_URL", "METABOB_API_KEY"] as const
     const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
@@ -135,28 +134,11 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
     })
 
     const S = await import(`../src/store?t=${Date.now()}`)
-    expect(S.isCleanEarnedTemplate({
-      shape: "activity_template", id: "t-bad-out", seq: 1, t: "", writer: "d", role: "described", input_refs: [],
-      sig: { in: ["gap"], out: ["outcome"] }, calls: [{ shape: "gitDiff", pointer: {} }],
-    })).toBe(false)
-    expect(S.isCleanEarnedTemplate({
-      shape: "activity_template", id: "t-bad-path", seq: 2, t: "", writer: "d", role: "described", input_refs: [],
-      sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "/var/lib/substrate/walk-trees/abc" } }],
-    })).toBe(false)
-    expect(S.isCleanEarnedTemplate({
-      shape: "activity_template", id: "t-bad-tmp", seq: 2, t: "", writer: "d", role: "described", input_refs: [],
-      sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "prefix/tmp/scratch" } }],
-    })).toBe(false)
-    expect(S.isCleanEarnedTemplate({
-      shape: "activity_template", id: "t-bad-tmpl", seq: 3, t: "", writer: "d", role: "described", input_refs: [],
-      sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "{{ bad.placeholder }}" } }],
-    })).toBe(false)
-    // Valid dot-indexed, hyphenated, and Go-template placeholders accepted by walk bind.ts & described-shape check.ts must pass
-    expect(S.isCleanEarnedTemplate({
-      shape: "activity_template", id: "t-good-placeholders", seq: 4, t: "", writer: "d", role: "described", input_refs: [],
-      sig: { in: ["gap"], out: ["gitDiff"] },
-      calls: [{ shape: "git_diff", pointer: { cwd: "{{ sig.in.0.cwd }}", tag: "{{ sig.in[0].foo-bar }}", fmt: "{{.State.Running}}" } }],
-    })).toBe(true)
+    expect(S.isCleanEarnedTemplate({ shape: "activity_template", id: "t-bad-out", seq: 1, t: "", writer: "d", role: "described", input_refs: [], sig: { in: ["gap"], out: ["outcome"] }, calls: [{ shape: "gitDiff", pointer: {} }] })).toBe(false)
+    expect(S.isCleanEarnedTemplate({ shape: "activity_template", id: "t-bad-path", seq: 2, t: "", writer: "d", role: "described", input_refs: [], sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "/var/lib/substrate/walk-trees/abc" } }] })).toBe(false)
+    expect(S.isCleanEarnedTemplate({ shape: "activity_template", id: "t-bad-tmp", seq: 2, t: "", writer: "d", role: "described", input_refs: [], sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "prefix/tmp/scratch" } }] })).toBe(false)
+    expect(S.isCleanEarnedTemplate({ shape: "activity_template", id: "t-bad-tmpl", seq: 3, t: "", writer: "d", role: "described", input_refs: [], sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "{{ bad.placeholder }}" } }] })).toBe(false)
+    expect(S.isCleanEarnedTemplate({ shape: "activity_template", id: "t-good-placeholders", seq: 4, t: "", writer: "d", role: "described", input_refs: [], sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: { cwd: "{{ sig.in.0.cwd }}", tag: "{{ sig.in[0].foo-bar }}", fmt: "{{.State.Running}}" } }] })).toBe(true)
 
     // Populate a verified closed ask so earned() can admit clean templates
     const wAsk = S.write({ shape: "world_changed", summary: "ask 1" }, "person-1", "person").body as Row
@@ -166,10 +148,11 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
     const ans = S.write({ shape: "answer", text: "done", input_refs: [wAsk.id], selection_ref: selAns.id }, "desc-1", "described").body as Row
     S.write({ shape: "outcome", r: 1, input_refs: [ans.id] }, "person-1", "person")
 
-    // Bad template replaying git_diff must be quarantined
+    // Retired template replaying git_diff must be excluded
     const badTpl = S.write({
       shape: "activity_template",
-      sig: { in: ["world_changed"], out: ["outcome"] },
+      retired: true,
+      sig: { in: ["world_changed"], out: ["gitDiffRetired"] },
       calls: [{ shape: "git_diff", pointer: { cwd: "{{ sig.in[0].repo }}" } }],
       selection_ref: selAns.id,
     }, "desc-1", "described").body as Row
@@ -206,6 +189,12 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
       calls: [{ shape: "git_diff", pointer: { cwd: "repo_9_dup" } }],
       selection_ref: selAns.id,
     }, "desc-1", "described").body as Row
+    const dirtyTpl = S.write({
+      shape: "activity_template",
+      sig: { in: ["world_changed"], out: ["outcome"] },
+      calls: [{ shape: "git_diff", pointer: { cwd: "/var/lib/substrate/walk-trees/stale" } }],
+      selection_ref: selAns.id,
+    }, "desc-1", "described").body as Row
 
     // Negative-lift earned template: 6 failed runs (n=6, wins=0 => alpha=1, beta=7 => ub90 < 0.40) -> retired
     const failingTpl = S.write({
@@ -224,50 +213,12 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
     const ep = S.episodes(WALK)
     const sharedTplIds = new Set(ep.shared.filter((r: Row) => r.shape === "activity_template").map((r: Row) => r.id))
     expect(sharedTplIds.has(badTpl.id)).toBe(false)
+    expect(sharedTplIds.has(dirtyTpl.id)).toBe(false)
     expect(sharedTplIds.has(failingTpl.id)).toBe(false)
     for (const pt of provenTpls) expect(sharedTplIds.has(pt.id)).toBe(true)
     expect(sharedTplIds.has(dupLatest.id)).toBe(true)
     expect(sharedTplIds.has(freshTpls[9].id)).toBe(false) // deduplicated against dupLatest
     expect(sharedTplIds.has(freshTpls[0].id)).toBe(false) // evicted by MAX_FRESH_TEMPLATES = 8
     expect(sharedTplIds.size).toBe(10) // 2 proven (uncapped) + 8 fresh
-  })
-
-  test("[MUST-FAIL] graduationGapsOf sets walkable: true and topologyExpansionGapsOf gates on >=3 roots & fresh headroom", () => {
-    const { rows, add } = mkRows()
-    // Build a template with 8 wins so graduationGapsOf emits open walkable gap
-    const tpl = add("activity_template", "described", { sig: { in: ["gap"], out: ["gitDiff"] }, calls: [{ shape: "git_diff", pointer: {} }, { shape: "code_search", pointer: {} }] })
-    for (let i = 0; i < 8; i++) {
-      const a = add("world_changed", "person", { summary: `win-${i}` })
-      const sel = add("selection", "walk", { arm: "treated", a: `run/${tpl.id}`, cell: `run/${tpl.id}`, root: a.id, pool_refs: [a.id] })
-      const ans = add("answer", "described", { input_refs: [a.id], selection_ref: sel.id })
-      add("outcome", "person", { r: 1, input_refs: [ans.id] })
-    }
-    const grad = graduationGapsOf(rows)
-    expect(grad.length).toBe(1)
-    expect(String(grad[0].gap_id).startsWith(GRADUATE_PREFIX)).toBe(true)
-    expect(grad[0].walkable).toBe(true)
-
-    // Topology Signal 1: unserved non-constitutional shape across 2 roots (silent), then 3rd root (opens when fresh<8, suppressed when fresh>=8)
-    for (let i = 1; i <= 2; i++) {
-      const r = add("world_changed", "person", { summary: `u-${i}` })
-      const s = add("selection", "walk", { arm: "treated", a: "produce/x", cell: "produce/x", root: r.id })
-      add("failure", "walk", { unserved: "custom_digest", selection_ref: s.id, root: r.id })
-    }
-    expect(topologyExpansionGapsOf(rows, undefined, 0)).toEqual([])
-    const r3 = add("world_changed", "person", { summary: "u-3" })
-    const s3 = add("selection", "walk", { arm: "treated", a: "produce/x", cell: "produce/x", root: r3.id })
-    add("failure", "walk", { unserved: "custom_digest", selection_ref: s3.id, root: r3.id })
-    expect(topologyExpansionGapsOf(rows, undefined, 8)).toEqual([])
-    const opened = topologyExpansionGapsOf(rows, undefined, 3)
-    expect(opened.length).toBe(1)
-    expect(opened[0].gap_id).toBe(`${TOPOLOGY_PREFIX}shape:custom_digest`)
-    expect(opened[0].walkable).toBe(true)
-
-    const gapOpenRow = add("gap", "detector", { ...opened[0] })
-    expect(topologyExpansionGapsOf(rows, [gapOpenRow], 3)).toEqual([])
-    add("shape_schema", "described", { target: "custom_digest", schema: { type: "object" }, inputs: ["world_changed"] })
-    const closed = topologyExpansionGapsOf(rows, [gapOpenRow], 3)
-    expect(closed.length).toBe(1)
-    expect(closed[0].status).toBe("closed")
   })
 })

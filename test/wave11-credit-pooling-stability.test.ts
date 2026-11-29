@@ -5,7 +5,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Row } from "../src/store"
 import { computeStability, foldFrom, gapObservations, tally, fresh } from "../src/fold"
-import { topologyExpansionGapsOf } from "../src/self-check"
 import { fake, freePort, healthy, run, until } from "./harness"
 
 const T = mkdtempSync(join(tmpdir(), "wave11-rec-"))
@@ -202,23 +201,6 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
     const stOldGap = computeStability([stRule, credits, gOld, sOldEdit, oldEditOut, sOldLand, hOldLandS, hOldLandE, sOldRc, hOldRcS, hOldRcE], nowMs)
     expect(stOldGap).toBeDefined()
     expect(stOldGap!.cells_reached).toBe(1) // sOldEdit only; sOldLand (depth-0 judged) and sOldRc (origin) excluded
-  })
-
-  test("[MUST-FAIL] topologyExpansionGapsOf excludes channel transport shapes (llm_completion) from unserved shape demand", () => {
-    seq = 0
-    const ch = row("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "google/gemini-3.8-flash" } }] })
-    const g1 = row("world_changed", "person", { what: "a" })
-    const g2 = row("world_changed", "person", { what: "b" })
-    const g3 = row("world_changed", "person", { what: "c" })
-    const f1 = row("failure", "walk", { root: g1.id, unserved: "llm_completion" })
-    const f2 = row("failure", "walk", { root: g2.id, unserved: "llm_completion" })
-    const f3 = row("failure", "walk", { root: g3.id, unserved: "llm_completion" })
-    const d1 = row("failure", "walk", { root: g1.id, unserved: "custom_missing_shape" })
-    const d2 = row("failure", "walk", { root: g2.id, unserved: "custom_missing_shape" })
-    const d3 = row("failure", "walk", { root: g3.id, unserved: "custom_missing_shape" })
-    const gaps = topologyExpansionGapsOf([ch, g1, g2, g3, f1, f2, f3, d1, d2, d3], undefined, 0)
-    expect(gaps.some((g) => String(g.gap_id).includes("llm_completion"))).toBe(false)
-    expect(gaps.some((g) => g.gap_id === "topology-expansion:shape:custom_missing_shape")).toBe(true)
   })
 
   test("[MUST-FAIL] records HTTP server enforces authorship guards on stability (all callers) and gapObservation/hop/selection/failure (non-self)", async () => {

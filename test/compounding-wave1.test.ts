@@ -10,7 +10,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as F from "../src/fold"
-import { GRADUATE_PREFIX, graduationGapsOf } from "../src/self-check"
 import type { Row } from "../src/store"
 import { type Fake, fake, freePort, healthy, run, until } from "./harness"
 
@@ -312,75 +311,5 @@ describe("Wave 1 — autonomous earned(), 1-selection post-close window, and ope
     const sharedAfter = (await r.episodes()).shared.map((x) => x.id)
     expect(sharedAfter).toContain(schRes.body.id)
     expect(sharedAfter).toContain(descRes.body.id)
-  })
-})
-
-describe("Wave 1 — certainty-driven resolver graduation detector", () => {
-  test("[MUST-FAIL] opens graduate-template:* at >= 8 own graded runs & >= 0.85 rate, ignores < 8 runs, and closes if rate drops < 0.85", async () => {
-    const r = await fresh()
-    await r.arm()
-    await r.write(NODE_KEY, { shape: "credits", target: "gap", by_call: "git_land" }, owner)
-    await r.write(NODE_KEY, { shape: "credits", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12 }, owner)
-
-    const seedGap = await r.write(NODE_KEY, { shape: "gap", gap_id: "g-seed", status: "open" }, detector)
-    const mintSel = await r.select(seedGap.id, { a: "produce/activity_template/ch1", cell: "produce/activity_template/ch1|gap" })
-    const tpl = await r.write(NODE_KEY, {
-      shape: "activity_template",
-      sig: { in: ["gap"], out: ["gitLandResult"] },
-      calls: [{ shape: "fs_edit", pointer: { path: "a.ts" } }, { shape: "git_land", pointer: {} }],
-      selection_ref: mintSel.id,
-      input_refs: [seedGap.id],
-    }, desc)
-    // A second template with 0 own runs must NOT graduate from kind-level inheritance!
-    const idleTpl = await r.write(NODE_KEY, {
-      shape: "activity_template",
-      sig: { in: ["gap"], out: ["gitLandResult"] },
-      calls: [{ shape: "fs_edit", pointer: { path: "b.ts" } }, { shape: "git_land", pointer: {} }],
-      selection_ref: mintSel.id,
-      input_refs: [seedGap.id],
-    }, desc)
-
-    const runLandedGap = async (idx: number) => {
-      const g = await r.write(NODE_KEY, { shape: "gap", gap_id: `g-run-${idx}`, status: "open" }, detector)
-      const s = await r.select(g.id, { a: `run/${tpl.id}`, cell: `run/${tpl.id}|gap,asker:detector,age:0` })
-      await r.write(NODE_KEY, { shape: "hop", call_id: `c-${idx}`, phase: "started", kind: "run", pointer_type: "git_land", selection_ref: s.id, input_refs: [s.id] }, walk)
-      await r.write(NODE_KEY, { shape: "hop", call_id: `c-${idx}`, phase: "ended", kind: "run", selection_ref: s.id, output: { shape: "gitLand", head: `h-${idx}`, tree: `t-${idx}` }, input_refs: [s.id] }, walk)
-      const rc = await r.select(g.id, { a: "call/gap_recheck", cell: "call/gap_recheck|gap" })
-      await r.write(NODE_KEY, { shape: "hop", call_id: `crc-${idx}`, phase: "started", kind: "call", pointer_type: "gap_recheck", selection_ref: rc.id, input_refs: [rc.id] }, walk)
-      await r.write(NODE_KEY, { shape: "hop", call_id: `crc-${idx}`, phase: "ended", kind: "call", selection_ref: rc.id, output: { shape: "gapObservation", gap_id: `g-run-${idx}`, land_call_id: `c-${idx}`, commit: `h-${idx}`, on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true }, input_refs: [rc.id] }, walk)
-      await r.write(NODE_KEY, { shape: "gap", gap_id: `g-run-${idx}`, status: "closed" }, detector)
-    }
-
-    // 7 runs: below threshold -> zero graduate-template gaps
-    for (let i = 1; i <= 7; i++) await runLandedGap(i)
-    const gaps7 = (await r.call(NODE_KEY, { type: "record_read", shape: "gap" })) as Array<Record<string, any>>
-    expect(gaps7.filter((g) => String(g.gap_id ?? "").startsWith(GRADUATE_PREFIX))).toEqual([])
-
-    // 8th run: alpha=9, beta=1, n=8, rate=0.90 >= 0.85 -> emits open graduate-template:<tpl.id.slice(0,12)>
-    await runLandedGap(8)
-    const gaps8 = (await r.call(NODE_KEY, { type: "record_read", shape: "gap" })) as Array<Record<string, any>>
-    const gradOpen = gaps8.filter((g) => String(g.gap_id ?? "").startsWith(GRADUATE_PREFIX))
-    expect(gradOpen.length).toBe(1)
-    expect(gradOpen[0]!.gap_id).toBe(`${GRADUATE_PREFIX}${tpl.id.slice(0, 12)}`)
-    expect(gradOpen[0]!.status).toBe("open")
-    expect(gradOpen[0]!.category).toBe("resolver_graduation")
-    expect(gradOpen[0]!.severity).toBe("low")
-    expect(gradOpen[0]!.repo).toBe("local-tools-vessel")
-    expect(String(gradOpen[0]!.summary)).toContain(tpl.id)
-    expect(gradOpen.some((g) => g.gap_id === `${GRADUATE_PREFIX}${idleTpl.id.slice(0, 12)}`)).toBe(false)
-
-    // Two failing runs drop rate to 9 / 12 = 0.75 < 0.85 -> next terminal write closes the graduation gap
-    for (let j = 1; j <= 2; j++) {
-      const gFail = await r.write(NODE_KEY, { shape: "gap", gap_id: `g-fail-${j}`, status: "open" }, detector)
-      const sFail = await r.select(gFail.id, { a: `run/${tpl.id}`, cell: `run/${tpl.id}|gap,asker:detector,age:0` })
-      await r.write(NODE_KEY, { shape: "failure", selection_ref: sFail.id, call_id: `cf-${j}`, status: 400, body: "failed" }, walk)
-      await r.write(NODE_KEY, { shape: "gap", gap_id: `g-fail-${j}`, status: "closed" }, detector)
-    }
-    const gapsAfterFail = (await r.call(NODE_KEY, { type: "record_read", shape: "gap" })) as Array<Record<string, any>>
-    const gradRows = gapsAfterFail.filter((g) => g.gap_id === `${GRADUATE_PREFIX}${tpl.id.slice(0, 12)}`)
-    expect(gradRows.map((g) => g.status)).toEqual(["open", "closed"])
-
-    // Pure function sanity check on empty store
-    expect(graduationGapsOf([])).toEqual([])
   })
 })

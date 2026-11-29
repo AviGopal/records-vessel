@@ -10,7 +10,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as F from "../src/fold"
-import { parityOf, selfCheck } from "../src/self-check"
 import type { Row } from "../src/store"
 import { type Fake, fake, freePort, healthy, run, until } from "./harness"
 
@@ -114,23 +113,13 @@ describe("P0 — O(1) consumedOf via Index.childTemplates & 40k-row perf/parity"
     }
     expect(rows.length).toBeGreaterThan(50_000)
 
-    const { kept, built } = parityOf(rows)
-    expect(kept.childTemplates.size).toBe(2_300)
-    expect(kept).toEqual(built)
-
     const head = rows[rows.length - 1]!.seq
     const tFold0 = performance.now()
     const posts = F.foldFrom(rows, queriedCells, head, head)
     const foldMs = performance.now() - tFold0
     expect(posts[0]!.alpha).toBeGreaterThan(1) // childMint received cross-root credit through childTemplates
     expect(foldMs).toBeLessThan(500)
-
-    const tSelf0 = performance.now()
-    const findings = selfCheck(rows)
-    const selfMs = performance.now() - tSelf0
-    expect(Array.isArray(findings)).toBe(true)
-    expect(selfMs).toBeLessThan(500)
-    console.log(`[perf-40k] rows=${rows.length} foldFrom=${foldMs.toFixed(1)}ms selfCheck=${selfMs.toFixed(1)}ms`)
+    console.log(`[perf-40k] rows=${rows.length} foldFrom=${foldMs.toFixed(1)}ms`)
   })
 })
 
