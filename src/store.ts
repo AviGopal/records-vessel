@@ -35,7 +35,7 @@ export const write = (body: Record<string, unknown>, writer: string, role: strin
   if (shape === PERSON_WAIT) return bad(400, `${PERSON_WAIT}: derived on read from the walk's failures, never written`)
   if (shape === ASK_STATE) return bad(400, `${ASK_STATE}: derived on read from the rows on each open ask, never written`)
   if (shape === STABILITY) return bad(400, `${STABILITY}: derived by records, never written`)
-  if (shape === GAP_OBSERVATION && role !== WALK) return bad(403, `${GAP_OBSERVATION}: recorded only by the walk`)
+  if (shape === GAP_OBSERVATION && role !== WALK && !(role === DETECTOR && body.operational_verified === true)) return bad(403, `${GAP_OBSERVATION}: recorded only by the walk or verified operational detector`)
   if (OWNER_SHAPES.has(shape)) {
     const openTopology = role === DESCRIBED && ((body.shape === SHAPE_SCHEMA && typeof body.target === "string" && body.target.trim() !== "" && !CONSTITUTIONAL_TARGETS.has(body.target.trim()) && body.ask !== true && ![body.inputs ?? []].flat().some((e) => typeof e === "object" && e !== null && (e as { ask?: unknown }).ask === true)) || (body.shape === SHAPE_DESCRIPTION && typeof body.of === "string" && body.of.trim() !== "" && !CONSTITUTIONAL_TARGETS.has(body.of.trim())))
     if (role !== OWNER && !openTopology) return bad(403, role)

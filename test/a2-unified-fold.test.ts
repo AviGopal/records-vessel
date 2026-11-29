@@ -284,4 +284,71 @@ describe("A2 Unified Pure Fold invariants", () => {
     const gClose = await wr("detector", { shape: "gap", gap_id: "g-open-obs", status: "closed" })
     expect(await readRootIds()).not.toContain(gClose.id)
   })
+
+  test("[MUST-FAIL] w_use_win credits same-root consumed steps without poisoning root: unreached decay or crossing roots", () => {
+    const rows: Row[] = []
+    let seq = 0
+    const add = (shape: string, role: string, extra: Record<string, unknown> = {}, tMs?: number): Row => {
+      const r = { shape, id: `r${++seq}`, seq, t: new Date(tMs ?? (1_700_000_000_000 + seq * 1000)).toISOString(), writer: role === "owner" ? "owner" : "walk", role, input_refs: [], ...extra } as Row
+      rows.push(r); return r
+    }
+    add("arm", "owner", { vessel_id: "walk", arm: "treated", as_of_seq: 999 })
+    add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, w_use_win: 0.25, gamma: 0.9, depth: 8 })
+    add("credits", "owner", { target: "root", unreached_after_s: 300 })
+    const g = add("gap", "detector", { gap_id: "g-op-use", status: "open", category: "operational_maintenance" })
+    const sProd = add("selection", "walk", { arm: "treated", root: g.id, a: "produce/request/gap", cell: "produce/request/gap|op" })
+    const req = add("request", "described", { selection_ref: sProd.id, input_refs: [g.id], pointer: { type: "walk_trees_reclaim" } })
+    const sCall = add("selection", "walk", { arm: "treated", root: g.id, a: "call/walk_trees_reclaim", cell: "call/walk_trees_reclaim|op", from: req.id })
+    add("hop", "walk", { phase: "started", kind: "call", call_id: "c-op-1", pointer_type: "walk_trees_reclaim", selection_ref: sCall.id })
+    add("hop", "walk", { phase: "ended", kind: "call", call_id: "c-op-1", selection_ref: sCall.id, output: { shape: "walkTreesReclaim", removed: ["a"] } })
+    // Cross-root template consumption must NOT credit Root A's minter via w_use_win
+    const sMint = add("selection", "walk", { arm: "treated", root: g.id, a: "produce/activity_template", cell: "produce/activity_template|A" })
+    const tpl = add("activity_template", "described", { selection_ref: sMint.id, input_refs: [g.id], sig: { in: [], out: ["x"] }, calls: [] })
+    const g2 = add("gap", "detector", { gap_id: "g-other", status: "open" }, 1_700_001_000_000)
+    add("selection", "walk", { arm: "treated", root: g2.id, a: `run/${tpl.id}`, cell: `run/${tpl.id}|B` }, 1_700_001_001_000)
+    const [pAfter, pRoot, pMint] = F.foldFrom(rows, ["produce/request/gap|op", `root:gap|id:${g.id}`, "produce/activity_template|A"], seq, seq)
+    expect(pAfter!.alpha).toBeCloseTo(1.25, 9)
+    expect(pAfter!.beta).toBeCloseTo(1, 9)
+    expect(pRoot!.alpha).toBeCloseTo(1, 9) // consumed step must NOT inflate root: wins or block unreached_after_s decay
+    expect(pRoot!.beta).toBeCloseTo(2, 9)
+    expect(pMint!.alpha).toBeCloseTo(1, 9) // cross-root consumption must NOT credit Root A minter
+    expect(F.consumedUse(rows, seq, seq).find((k) => k.id === req.id)?.originId).toBe(sCall.id)
+    const sCheck = add("selection", "walk", {
+      arm: "treated", root: g.id, a: "produce/request/gap", cell: "produce/request/gap|op",
+      cands: [{ id: "produce/request/gap", root: g.id }], posts: [{ alpha: pAfter!.alpha, beta: pAfter!.beta }], posts_seq: seq - 1,
+    })
+    expect(F.verifySelections(rows, [sCheck]).mismatches).toEqual([])
+  })
+
+  test("[MUST-FAIL] operational detector gapObservation credits repo-less gaps and rejects repo-backed code gaps even after repo-less follow-up poll", () => {
+    const rows: Row[] = []
+    let seq = 0
+    const add = (shape: string, role: string, extra: Record<string, unknown> = {}): Row => {
+      const r = { shape, id: `o${++seq}`, seq, t: new Date(1_700_000_000_000 + seq * 1000).toISOString(), writer: role === "owner" ? "owner" : role === "detector" ? "posterior-drift-detector" : "walk", role, input_refs: [], ...extra } as Row
+      rows.push(r); return r
+    }
+    add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.8, depth: 8 })
+    // 1. Repo-less operational gap succeeds
+    const gOp = add("gap", "detector", { gap_id: "maintenance:walk-trees:records-vessel", status: "open", category: "operational_maintenance" })
+    const sOp = add("selection", "walk", { arm: "treated", root: gOp.id, a: "call/walk_trees_reclaim", cell: "call/walk_trees_reclaim|op" })
+    add("hop", "walk", { phase: "started", kind: "call", call_id: "c-reclaim-1", pointer_type: "walk_trees_reclaim", selection_ref: sOp.id })
+    add("hop", "walk", { phase: "ended", kind: "call", call_id: "c-reclaim-1", selection_ref: sOp.id, output: { shape: "walkTreesReclaim", removed: ["x"] } })
+    add("gapObservation", "detector", { gap_id: "maintenance:walk-trees:records-vessel", operational_verified: true, verified_selection_ref: sOp.id, before: "failed", after: "passed" })
+    // 2. Repo-backed code gap with repo-less follow-up poll MUST STILL be rejected operationally
+    const gCode = add("gap", "detector", { gap_id: "soundness:demo:x.ts", status: "open", category: "code_soundness", repo: "demo" })
+    add("gap", "detector", { gap_id: "soundness:demo:x.ts", status: "open", category: "code_soundness" })
+    const sCode = add("selection", "walk", { arm: "treated", root: gCode.id, a: "run/ephemeral", cell: "run/ephemeral|code" })
+    add("hop", "walk", { phase: "started", kind: "run", call_id: "c-code-1", pointer_type: "git_land", selection_ref: sCode.id })
+    add("hop", "walk", { phase: "ended", kind: "run", call_id: "c-code-1", selection_ref: sCode.id, output: { shape: "gitLand" } })
+    add("gapObservation", "detector", { gap_id: "soundness:demo:x.ts", operational_verified: true, verified_selection_ref: sCode.id, before: "failed", after: "passed" })
+
+    const obs = F.gapObservations(rows, seq, seq)
+    expect(obs.filter((g) => g.ok && g.r === 1)).toHaveLength(1)
+    expect(obs[0]!.judged).toBe(sOp.id)
+    const [pOp, pCode] = F.foldFrom(rows, ["call/walk_trees_reclaim|op", "run/ephemeral|code"], seq, seq)
+    expect(pOp!.alpha).toBeCloseTo(2, 9)
+    expect(pOp!.from).toBe("cell")
+    expect(pCode!.alpha).toBeCloseTo(1, 9)
+    expect(pCode!.from).toBe("none")
+  })
 })
