@@ -7,7 +7,7 @@ import { fresh, indexOf } from "../src/fold"
 import type { Row } from "../src/store"
 
 let seq = 0
-const add = (out: Row[], r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as Row; out.push(row); return row }
+const add = (out: Row[], r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as unknown as Row; out.push(row); return row }
 // a treated produce selection, and the walk's failure for its refusal, as calls.ts writes a 422 schema refusal
 const refusedProduce = (gap?: unknown) => {
   seq = 0

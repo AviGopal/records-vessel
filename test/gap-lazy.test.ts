@@ -13,7 +13,7 @@ const plain = (gs: unknown[]) => JSON.stringify(gs, (_k, v) => (v instanceof Set
 const landing = (): Row[] => {
   const out: Row[] = []
   let seq = 0
-  const add = (r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as Row; out.push(row); return row }
+  const add = (r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as unknown as Row; out.push(row); return row }
   add({ shape: "credits", role: "owner", writer: "owner", target: "gap", by_call: "git_land" })
   for (let g = 0; g < 4; g++) {
     const open = add({ shape: "gap", role: "detector", writer: "detector", gap_id: `g${g}`, status: "open" })

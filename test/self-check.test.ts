@@ -249,8 +249,10 @@ describe("the gap row says where it repeated (constructed)", () => {
       posts: [{ alpha: 2, beta: 2, from: "cell" }, post] }
     const chk = checker("records-self")
     const rows = chk.gapsOf([c, s2].flatMap((r) => chk.see(r)))
-    expect(rows.map((g) => [g.status, (g.meta as { before: { selection: string; root: string }; after: { selection: string; root: string } }).before,
-      (g.meta as { after: { selection: string; root: string } }).after].map((x) => typeof x === "object" ? [x.selection, x.root] : x)))
+    expect(rows.map((g) => {
+      const m = g.meta as { before: { selection: string; root: string }; after: { selection: string; root: string } }
+      return [g.status, [m.before.selection, m.before.root], [m.after.selection, m.after.root]]
+    }))
       .toEqual([["open", [c.id, "r1"], [s2.id, "r1"]]])
   })
   test("[GUARD] a failure owed to a composition last offered unchosen on another root names that root before, and the judging offer's after", () => {
@@ -283,7 +285,7 @@ describe("what closes a gap: only its composition's expectation moving (construc
     for (const r of rows) {
       for (const g of chk.gapsOf(chk.see(r))) {
         out.push(g)
-        chk.see({ ...g, id: id(`gap${n}`), seq: n++, t: T, writer: "records-self", role: "detector", input_refs: [] } as Row)
+        chk.see({ ...g, id: id(`gap${n}`), seq: n++, t: T, writer: "records-self", role: "detector", input_refs: [] } as unknown as Row)
       }
     }
     return out
@@ -333,7 +335,7 @@ describe("what closes a gap: only its composition's expectation moving (construc
     const rows = lagged({ alpha: 2, beta: 3, from: "cell" })
     const opened = run(rows.slice(0, -1))
     expect(opened.map((g) => g.status)).toEqual(["open"])
-    const stored = { ...opened[0], id: id("gap-stored"), seq: 15, t: T, writer: "records-self", role: "detector", input_refs: [] } as Row
+    const stored = { ...opened[0], id: id("gap-stored"), seq: 15, t: T, writer: "records-self", role: "detector", input_refs: [] } as unknown as Row
     const restarted = (last: Row): Array<Record<string, unknown>> => {
       const chk = checker("records-self")
       for (const r of [...rows.slice(0, -1), stored]) chk.see(r)
@@ -345,7 +347,7 @@ describe("what closes a gap: only its composition's expectation moving (construc
   test("[GUARD] after a restart the opening post keeps its level: a same-level debit closes though the mean rose", () => {
     const rows = lagged({ alpha: 2, beta: 3, from: "cell" })
     const opened = run(rows.slice(0, -1))
-    const stored = { ...opened[0], id: id("gap-stored-level"), seq: 15, t: T, writer: "records-self", role: "detector", input_refs: [] } as Row
+    const stored = { ...opened[0], id: id("gap-stored-level"), seq: 15, t: T, writer: "records-self", role: "detector", input_refs: [] } as unknown as Row
     const chk = checker("records-self")
     for (const r of [...rows.slice(0, -1), stored]) chk.see(r)
     // beta 3 → 4 at the same level is a debit; the mean 2/5 → 8/12 rose, which only a compare across levels would read

@@ -302,7 +302,7 @@ describe("the walk's episode", () => {
     await r.arm()
     await r.write(NODE_KEY, { shape: "shape_description", of: "gap", description: "what a gap row is" }, owner)
     const all = await r.episodes()
-    expect(all.roots.map((x) => x.root.shape)).toEqual(["arm"]) // idle: nothing to work
+    expect((all.roots as unknown as Array<{ root: { shape: string } }>).map((x) => x.root.shape)).toEqual(["arm"]) // idle: nothing to work
     expect((await r.write(PERSON_KEY, { shape: "shape_description", of: "x" })).failure?.status).toBe(403) // owner rows only
   })
 
@@ -311,7 +311,7 @@ describe("the walk's episode", () => {
     await r.arm()
     await r.write(NODE_KEY, { shape: "credits", target: "gap", by_call: "land_it" }, owner)
     const all = await r.episodes()
-    expect(all.roots.map((x) => x.root.shape)).toEqual(["arm"]) // idle: nothing to work
+    expect((all.roots as unknown as Array<{ root: { shape: string } }>).map((x) => x.root.shape)).toEqual(["arm"]) // idle: nothing to work
     expect((await r.write(PERSON_KEY, { shape: "credits", target: "gap", by_call: "x" })).failure?.status).toBe(403) // owner rows only
   })
 

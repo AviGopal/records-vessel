@@ -8,7 +8,7 @@ import { gapClosures, gapClosuresScan, indexOf, landGrades } from "../src/fold"
 import type { Row } from "../src/store"
 
 let seq = 0
-const add = (out: Row[], r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as Row; out.push(row); return row }
+const add = (out: Row[], r: Record<string, unknown>): Row => { const row = { input_refs: [], t: "", ...r, seq: ++seq, id: `x-${seq}` } as unknown as Row; out.push(row); return row }
 const sel = (out: Row[], cell: string, pool: string[] = []) => add(out, { shape: "selection", role: "walk", writer: "walk", arm: "treated", cell, a: "call/x", pool_refs: pool })
 // the walk's stop at an install restart, as calls.ts stop() writes it: status 0, no kind
 const cut = (out: Row[], s: Row, status = 0) => add(out, { shape: "failure", role: "walk", writer: "walk", call_id: `c${seq}`, selection_ref: s.id, status, body: "the walk was stopped before the call ended" })

@@ -16,7 +16,7 @@ const TRANSPORT = "federation-transport-vessel@no-answer-test"
 const SELF = "12D3KooWSelfNoAnswerPlaceholder"
 
 let discovery: Fake
-let reset: ReturnType<typeof Bun.listen>
+let reset: { port: number; stop: (closeActiveConnections?: boolean) => void }
 // how identity answers each connection: closed on its first bytes, a 200 whose body breaks off, or a 200 with no data
 let mode: "reset" | "cut" | "no-data" = "reset"
 const NO_DATA = '{"success":true}'

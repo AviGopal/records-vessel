@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Row } from "../src/store"
 import { computeStability, foldFrom, gapClosures, gapClosuresScan, gapObservations, tally, fresh } from "../src/fold"
 import { topologyExpansionGapsOf } from "../src/self-check"
 import { fake, freePort, healthy, run, until } from "./harness"
@@ -11,7 +12,7 @@ const T = mkdtempSync(join(tmpdir(), "wave11-rec-"))
 afterAll(() => rmSync(T, { recursive: true, force: true }))
 
 let seq = 0
-const row = (shape: string, role: string, rest: Record<string, unknown> = {}, tOffsetMs = 0) => {
+const row = (shape: string, role: string, rest: Record<string, unknown> = {}, tOffsetMs = 0): Row => {
   seq += 1
   return {
     shape,
@@ -22,7 +23,7 @@ const row = (shape: string, role: string, rest: Record<string, unknown> = {}, tO
     role,
     input_refs: [],
     ...rest,
-  }
+  } as unknown as Row
 }
 
 describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, and transport exclusion", () => {
