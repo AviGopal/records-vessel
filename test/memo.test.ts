@@ -4,7 +4,7 @@
 //   V1: a selection's recorded posterior, refolded from the rows at its own posts_seq and its arm's as_of_seq, agrees;
 //   V2: the kept answers equal a full rebuild from the same rows (a new list, so nothing kept is reused).
 import { describe, expect, test } from "bun:test"
-import { foldFrom, grades, gapClosures, moveFailures, tally, verifySelections } from "../src/fold"
+import { foldFrom, grades, gapObservations, moveFailures, tally, verifySelections } from "../src/fold"
 import type { Row } from "../src/store"
 
 let seq = 0
@@ -63,7 +63,7 @@ describe("grades computed once, shared", () => {
     const { rows, asOf } = build()
     expect(grades(rows, asOf, seq)).toBe(grades(rows, asOf, seq))
     expect(moveFailures(rows, asOf, seq)).toBe(moveFailures(rows, asOf, seq))
-    expect(gapClosures(rows, asOf, seq)).toBe(gapClosures(rows, asOf, seq))
+    expect(gapObservations(rows, asOf, seq)).toBe(gapObservations(rows, asOf, seq))
   })
 
   test("[MUST-FAIL] a row appended is seen: a kept answer for a shorter list is never served", () => {

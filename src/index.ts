@@ -17,6 +17,7 @@ type Pointer = Query & {
   shapes: string[]
   cells: string[]
   as_of_seq: number
+  psi?: boolean
   until?: number
   writer?: string
   role?: string
@@ -149,8 +150,9 @@ const HANDLERS = new Map<string, Handler>([
     answer(200, await unheld(costed(RECORD_SUMMARY, p, () => serveSummary(rows, p as Record<string, unknown>)), who.self ? producersOf : undefined))],
   [POSTERIOR, async (p) => {
     const at = lastSeq()
+    const opts = p.psi === true ? { psi: true } : undefined
     return answer(200, costed(POSTERIOR, { as_of_seq: p.as_of_seq, cells: [p.cells ?? []].flat().length }, () =>
-      ({ at_seq: at, posts: foldFrom(rows, p.cells ?? [], Number(p.as_of_seq), at), grades: tally(rows, Number(p.as_of_seq), at) })))
+      ({ at_seq: at, posts: foldFrom(rows, p.cells ?? [], Number(p.as_of_seq), at, opts), grades: tally(rows, Number(p.as_of_seq), at) })))
   }],
 ])
 

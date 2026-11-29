@@ -5,7 +5,7 @@ import { DATA_DIR, VESSEL_ID } from "./config"
 import { checker, GRADUATE_PREFIX, graduationGapsOf, TOPOLOGY_PREFIX, topologyExpansionGapsOf } from "./self-check"
 import { rowsIn } from "./rows-file"
 import { CONSTITUTIONAL_TARGETS, deadlineAsks, declaredAsks, exogenous, isAsk, OWNER_SHAPES } from "./asks"
-import { LAPSE, allTemplateOwnStats, blames, computeStability, contextUseGrades, gapClosures, gapObservations, grades, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing, useGrades } from "./fold"
+import { LAPSE, allTemplateOwnStats, blames, computeStability, contextUseGrades, gapObservations, grades, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing, unconsumedSuperseded } from "./fold"
 import {
   ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, FAILURE_RULE, INFRA_WINDOW, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OPERATOR, OUTCOME, OWNER, PERSON, PRIOR, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_SCHEMA, SHAPE_DESCRIPTION, STABILITY, TREATED, WALK, PERSON_WAIT, ASK_STATE, WAIT_BOUND,
 } from "./shapes"
@@ -254,10 +254,25 @@ const factOf = (r: Row, facts: Fact[]): Record<string, unknown> | undefined => f
 const verifiedClosureIds = (all: Row[], atSeq: number): Set<string> => {
   const obs = gapObservations(all, atSeq, atSeq).filter((g) => g.by === DETECTOR)
   const failedEpKeys = new Set(obs.filter((g) => g.ok && g.r === 0).map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
-  return new Set([
-    ...gapClosures(all, atSeq, atSeq).filter((g) => g.ok && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey))),
-    ...obs.filter((g) => g.ok && g.r === 1),
-  ].map((g) => g.id))
+  const winObs = obs.filter((g) => g.ok && g.r === 1 && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey)))
+  const winEpKeys = new Set(winObs.map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
+  const ids = new Set(winObs.map((g) => g.id))
+  if (winEpKeys.size > 0) {
+    const byGap = new Map<string, Row[]>()
+    for (const r of all) {
+      if (r.shape !== GAP || r.role !== DETECTOR || r.gap_id === undefined) continue
+      into(byGap, String(r.gap_id), r)
+    }
+    for (const [gapId, gs] of byGap) {
+      let open: string[] = []
+      for (const c of [...gs].sort((a, b) => a.seq - b.seq)) {
+        if (c.status === "open") { open.push(c.id); if (winEpKeys.has(`${gapId}|${open[0]}`)) ids.add(c.id); continue }
+        if (open.length > 0 && winEpKeys.has(`${gapId}|${open[0]}`)) { for (const id of open) ids.add(id); ids.add(c.id) }
+        open = []
+      }
+    }
+  }
+  return ids
 }
 
 const openGaps = (from: Row[]): Row[] => {
@@ -625,11 +640,24 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
     for (const shape of ran) if (i < calls.length && shape === calls[i]) i++
     return calls.length > 0 && i === calls.length
   }
+  const offerRule = rows.filter((r) => r.shape === CREDITS && r.role === OWNER && String(r.target) === ACTIVITY_TEMPLATE).sort((a, b) => a.seq - b.seq).at(-1)
+  const offerAt = typeof offerRule?.offer_at === "number" && Number.isInteger(offerRule.offer_at) && offerRule.offer_at >= 1 ? Number(offerRule.offer_at) : 1
   return (t: Row): boolean => {
     const own = byId.get(String(t.selection_ref))
     const calls = [t.calls].flat().map((c) => String((c as { shape?: unknown } | undefined)?.shape ?? ""))
-    return [own?.root, own?.pool_refs, own?.input_refs].flat().filter((x) => x !== undefined).map(String)
-      .filter((id) => done.has(id)).some((id) => replays(calls, calledIn(keyOf(id))))
+    const ownKeys = new Set(
+      [own?.root, own?.pool_refs, own?.input_refs, t.root, t.input_refs].flat().filter((x) => x !== undefined).map(String)
+        .filter((id) => done.has(id)).map(keyOf),
+    )
+    let hasOwnReplay = false
+    for (const k of ownKeys) if (replays(calls, calledIn(k))) { hasOwnReplay = true; break }
+    if (!hasOwnReplay) return false
+    if (offerAt <= 1) return true
+    const candidateKeys = new Set(ownKeys)
+    for (const k of byRoot.keys()) candidateKeys.add(k)
+    let matched = 0
+    for (const k of candidateKeys) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
+    return false
   }
 }
 
@@ -649,8 +677,11 @@ const admittedEarnedTemplates = (
     })
   }
   const statsByTpl = allTemplateOwnStats(rows, seq, seq)
+  const hasStabRule = rows.some((r) => r.shape === CREDITS && r.role === OWNER && String(r.target) === STABILITY)
+  const latestStab = rows.filter((r) => r.shape === STABILITY).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined)
+  const keepsUp = latestStab?.keeps_up !== false
   const clean = rows.filter(
-    (r) => r.shape === ACTIVITY_TEMPLATE && r.role === DESCRIBED && allSels.has(String(r.selection_ref)) &&
+    (r) => r.shape === ACTIVITY_TEMPLATE && (r.role === DESCRIBED || r.role === WALK) && allSels.has(String(r.selection_ref)) &&
       !scheduled.has(r.id) && ok(r) && isCleanEarnedTemplate(r),
   )
   const provenByKey = new Map<string, { row: Row; rate: number }>()
@@ -660,7 +691,7 @@ const admittedEarnedTemplates = (
     const stats = statsByTpl.get(r.id) ?? { n: 0, alpha: 1, beta: 1, rate: 0.5 }
     if (isRetiredByNegativeLift(stats)) continue
     if (r.sig === undefined) {
-      legacyUnstructuredIds.push(r.id)
+      if (keepsUp) legacyUnstructuredIds.push(r.id)
       continue
     }
     const sigKey = sigKeyOf(r)
@@ -669,7 +700,7 @@ const admittedEarnedTemplates = (
       if (prev === undefined || stats.rate > prev.rate || (stats.rate === prev.rate && r.seq > prev.row.seq)) {
         provenByKey.set(sigKey, { row: r, rate: stats.rate })
       }
-    } else {
+    } else if (keepsUp) {
       freshCandidates.push({ row: r, sigKey })
     }
   }
@@ -679,7 +710,7 @@ const admittedEarnedTemplates = (
     const prev = freshByKey.get(sigKey)
     if (prev === undefined || r.seq > prev.seq) freshByKey.set(sigKey, r)
   }
-  const freshKept = [...freshByKey.values()].sort((a, b) => b.seq - a.seq).slice(0, MAX_FRESH_TEMPLATES)
+  const freshKept = keepsUp ? [...freshByKey.values()].sort((a, b) => b.seq - a.seq).slice(0, MAX_FRESH_TEMPLATES) : []
   const admitted = new Set<string>([
     ...legacyUnstructuredIds,
     ...[...provenByKey.values()].map((x) => x.row.id),
@@ -705,8 +736,8 @@ const shared = (w: string): Row[] => {
   return rows.filter((r) =>
     config(r) ||
     ((r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION) && r.role === DESCRIBED && isEarnedDescriptor(r, verified.done, verified.byId)) ||
-    (r.shape === ACTIVITY_TEMPLATE && (r.role === DESCRIBED || r.role === OWNER) && scheduled.has(r.id)) ||
-    (r.shape === ACTIVITY_TEMPLATE && r.role === DESCRIBED && admitted.has(r.id)))
+    (r.shape === ACTIVITY_TEMPLATE && (r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) ||
+    (r.shape === ACTIVITY_TEMPLATE && (r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id)))
 }
 
 // The templates the owner's standing rhythms name: the latest rhythm row per template, unless it says retired.
@@ -1221,7 +1252,7 @@ export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes
 let useAt: { seq: number; of: Map<string, { r: number; key: string }> } | undefined
 const withUse = (out: Row[]): Row[] => {
   if (!out.some((r) => r.shape === SELECTION)) return out
-  if (useAt?.seq !== seq) useAt = { seq, of: new Map(useGrades(rows, seq, seq).map((g) => [g.judged, { r: g.r, key: g.key }])) }
+  if (useAt?.seq !== seq) useAt = { seq, of: new Map(unconsumedSuperseded(rows, seq, seq).map((g) => [g.judged, { r: g.r, key: g.key }])) }
   const of = useAt.of
   return out.map((r) => {
     if (r.shape !== SELECTION) return r

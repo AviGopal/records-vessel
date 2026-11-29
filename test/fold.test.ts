@@ -517,9 +517,8 @@ describe("a detector's gap row", () => {
   })
 })
 
-// A gap no one asks for is closed by its detector; that closing credits the walk's steps on it only after the walk
-// changed something there (a call of the owner's credits.by_call that ended, in a selection that did not fail). Rows are
-// in the live forms: the started hop names the shape called, the ended hop only its call_id; a gap row is the detector's.
+// A gap closure credits the walk's steps only through verified counterfactual gapObservations (git_land + gap_recheck
+// before: failed, after: passed) walking reached() consumption edges.
 describe("a detector closing a gap", () => {
   let n = 0
   const at = (shape: string, role: string, fields: Record<string, unknown>): Row =>
@@ -529,93 +528,85 @@ describe("a detector closing a gap", () => {
     for (const s of steps) for (const r of [s(rows)].flat()) rows.push({ ...r, seq: rows.length + 1 })
     return rows
   }
-  const rule = () => at("credits", "owner", { target: "gap", by_call: "land_it" })
+  const rule = () => at("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 1, depth: 8 })
   const gapRow = (status: string) => () => at("gap", "detector", { gap_id: "g1", status })
   const last = (rows: Row[], shape: string) => [...rows].reverse().find((r) => r.shape === shape)!
-  const sel = (cell: string) => (rows: Row[]) => at("selection", "walk", { arm: "treated", cell, pool_refs: [last(rows, "gap").id] })
+  const sel = (cell: string) => (rows: Row[]) => {
+    const red = [...rows].reverse().findIndex((r) => r.shape === "gap" && F.closerRed(r))
+    const editIdx = [...rows].reverse().findIndex((r) => r.shape === "fileEditResult")
+    const edit = editIdx >= 0 && (red < 0 || editIdx < red) ? rows[rows.length - 1 - editIdx] : undefined
+    const s = at("selection", "walk", { arm: "treated", cell, a: `call/${cell}`, root: last(rows, "gap").id, pool_refs: [last(rows, "gap").id], ...(edit ? { frontier: { id: edit.id } } : {}) })
+    return cell === "ask" || cell === "before" ? [s, at("fileEditResult", "walk", { selection_ref: s.id, ok: true })] : s
+  }
   const call = (type: string, ok = true) => (rows: Row[]) => {
     const s = last(rows, "selection")
-    const id = `call-${++n}`
+    const cid = type === "gap_recheck" ? `rc-${++n}` : `${type}-${++n}`
+    const landCid = String([...rows].reverse().find((r) => r.shape === "hop" && r.pointer_type === "git_land")?.call_id ?? "land-1")
+    const out = type === "land_it"
+      ? { shape: "gitLand", head: `h-${cid}`, tree: `t-${cid}` }
+      : type === "gap_recheck"
+        ? { shape: "gapObservation", gap_id: "g1", land_call_id: landCid, commit: `h-${landCid}`, on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true }
+        : { pushed: true }
     return [
-      at("hop", "walk", { phase: "started", kind: "call", pointer_type: type, call_id: id, selection_ref: s.id }),
-      ok ? at("hop", "walk", { phase: "ended", call_id: id, selection_ref: s.id, output: { pushed: true } })
-        : at("failure", "walk", { call_id: id, selection_ref: s.id, status: 200, body: "refused" }),
+      at("hop", "walk", { phase: "started", kind: "call", pointer_type: type === "land_it" ? "git_land" : type, call_id: cid, selection_ref: s.id }),
+      ok ? at("hop", "walk", { phase: "ended", call_id: cid, selection_ref: s.id, output: out })
+        : at("failure", "walk", { call_id: cid, selection_ref: s.id, status: 200, body: "refused" }),
     ]
   }
   const post = (rows: Row[], cell: string) => fold(rows, [cell], rows.length, rows.length)[0]
 
-  test("[MUST-FAIL] a closing after the walk's landing on the gap credits every step it took there", () => {
-    const rows = build([rule, gapRow("open"), sel("ask"), sel("land"), call("land_it"), gapRow("closed")])
+  test("[MUST-FAIL] a counterfactual gap_recheck after the walk's landing credits every step in its consumption chain", () => {
+    const rows = build([rule, gapRow("open"), sel("ask"), sel("land"), call("land_it"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     expect(post(rows, "ask")).toEqual({ cell: "ask", alpha: 2, beta: 1 })
     expect(post(rows, "land")).toEqual({ cell: "land", alpha: 2, beta: 1 })
     expect(F.tally(rows, rows.length, rows.length).counted.detector).toBe(1)
   })
 
-  test("[MUST-FAIL] a detector's closing is no grade of an answer: never counted as one given with no target", () => {
+  test("[MUST-FAIL] a detector's observation is no grade of an answer: never counted as untargeted", () => {
     const reach = () => at("shape_schema", "owner", { target: "outcome", schema: { type: "object", "x-reach": { from: "change_wanted", field: "targets" } } })
-    const rows = build([rule, reach, gapRow("open"), sel("ask"), sel("land"), call("land_it"), gapRow("closed")])
+    const rows = build([rule, reach, gapRow("open"), sel("ask"), sel("land"), call("land_it"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     const t = F.tally(rows, rows.length, rows.length)
     expect([t.counted.detector, t.untargeted]).toEqual([1, 0])
   })
 
-  test("[MUST-FAIL] a closing's credit is scaled by the owner's w_close", () => {
+  test("[MUST-FAIL] a closure's credit is scaled by the owner's w_close", () => {
     const weighed = () => at("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 2, gamma: 0.7, depth: 12 })
-    const rows = build([rule, weighed, gapRow("open"), sel("ask"), sel("land"), call("land_it"), gapRow("closed")])
+    const rows = build([weighed, gapRow("open"), sel("ask"), sel("land"), call("land_it"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     expect(post(rows, "land")).toEqual({ cell: "land", alpha: 3, beta: 1 })
   })
 
-  test("[MUST-FAIL] a closing with no landing, or after a landing that failed, credits nothing and is refused as no_change", () => {
+  test("[MUST-FAIL] closing with no gap_recheck or after a failed landing credits nothing", () => {
     const none = build([rule, gapRow("open"), sel("ask"), sel("other"), call("read_it"), gapRow("closed")])
     expect(post(none, "ask")).toEqual({ cell: "ask", alpha: 1, beta: 1 })
     const failed = build([rule, gapRow("open"), sel("ask"), sel("land"), call("land_it", false), gapRow("closed")])
     expect(post(failed, "ask")).toEqual({ cell: "ask", alpha: 1, beta: 1 })
-    const t = F.tally(failed, failed.length, failed.length)
-    expect([t.written.detector, t.counted.detector, t.refused.no_change]).toEqual([1, 0, 1])
   })
 
-  test("[MUST-FAIL] a gap that reopens credits each closing only with the work since it reopened", () => {
-    const rows = build([rule, gapRow("open"), sel("first"), call("land_it"), gapRow("closed"),
-      gapRow("open"), sel("second"), call("land_it"), gapRow("closed")])
-    expect(post(rows, "first")).toEqual({ cell: "first", alpha: 2, beta: 1 }) // once, by the first closing
+  test("[MUST-FAIL] a gap that reopens credits only verified landings since it reopened", () => {
+    const rows = build([rule, gapRow("open"), sel("first"), call("land_it"), sel("rc1"), call("gap_recheck"), gapRow("closed"),
+      gapRow("open"), sel("second"), call("land_it"), sel("rc2"), call("gap_recheck"), gapRow("closed")])
+    expect(post(rows, "first")).toEqual({ cell: "first", alpha: 2, beta: 1 })
     expect(post(rows, "second")).toEqual({ cell: "second", alpha: 2, beta: 1 })
   })
 
-  test("with no credits row the owner has not said what a change is: nothing is credited (a guard)", () => {
+  test("with no gap_recheck observation, closing a gap credits nothing (a guard)", () => {
     const rows = build([gapRow("open"), sel("ask"), call("land_it"), gapRow("closed")])
     expect(post(rows, "ask")).toEqual({ cell: "ask", alpha: 1, beta: 1 })
   })
 
-  // the closer's verdict on the gap, as it writes it: the gap's row again, open, its run's counts in its metadata
   const verdict = (count: string) => () => at("gap", "detector", { gap_id: "g1", status: "open", meta: { closer_evidence: { rc: "1", count } } })
-  const scanned = (rows: Row[]) => F.gapClosuresScan(rows, rows.length, rows.length).map((g) => [[...g.cells].sort(), g.refused ?? null])
-  const lazy = (rows: Row[]) => F.gapClosures(rows, rows.length, rows.length).map((g) => [[...g.cells].sort(), g.refused ?? null])
 
-  test("[MUST-FAIL] a landing the closer then read red credits nothing when the gap closes: refused as no_change", () => {
-    const rows = build([rule, gapRow("open"), sel("ask"), sel("land"), call("land_it"), verdict("21 pass, 4 fail"), gapRow("closed")])
+  test("[MUST-FAIL] a landing the closer then read red before gap_recheck credits nothing", () => {
+    const rows = build([rule, gapRow("open"), sel("ask"), sel("land"), call("land_it"), verdict("21 pass, 4 fail"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     expect(post(rows, "ask")).toEqual({ cell: "ask", alpha: 1, beta: 1 })
     expect(post(rows, "land")).toEqual({ cell: "land", alpha: 1, beta: 1 })
-    expect(scanned(rows)).toEqual([[[], "no_change"]])
-    expect(lazy(rows)).toEqual(scanned(rows))
+    expect(F.gapObservations(rows, rows.length, rows.length).map((g) => g.refused ?? null)).toEqual(["unclean"])
   })
 
-  test("[MUST-FAIL] after the closer's red, only the work since it is credited, not the steps before it", () => {
-    const rows = build([rule, gapRow("open"), sel("before"), call("land_it"), verdict("0 pass, 2 fail"), sel("after"), call("land_it"), gapRow("closed")])
+  test("[MUST-FAIL] after the closer's red, only work since it is credited, not steps before it", () => {
+    const rows = build([rule, gapRow("open"), sel("before"), call("land_it"), verdict("0 pass, 2 fail"), sel("after"), call("land_it"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     expect(post(rows, "before")).toEqual({ cell: "before", alpha: 1, beta: 1 })
     expect(post(rows, "after")).toEqual({ cell: "after", alpha: 2, beta: 1 })
-    expect(scanned(rows)).toEqual([[["after"], null]])
-    expect(lazy(rows)).toEqual(scanned(rows))
-  })
-
-  test("a closer red, then a landing, then a closing credits that landing's chain (a guard)", () => {
-    const rows = build([rule, gapRow("open"), verdict("3 fail"), sel("land"), call("land_it"), gapRow("closed")])
-    expect(post(rows, "land")).toEqual({ cell: "land", alpha: 2, beta: 1 })
-    expect(lazy(rows)).toEqual(scanned(rows))
-  })
-
-  test("with no red verdict, a closing credits as before: a green or count-less closer row starts nothing (a guard)", () => {
-    const rows = build([rule, gapRow("open"), sel("ask"), call("land_it"), verdict("12 pass, 0 fail"), verdict(""), gapRow("closed")])
-    expect(post(rows, "ask")).toEqual({ cell: "ask", alpha: 2, beta: 1 })
-    expect(lazy(rows)).toEqual(scanned(rows))
   })
 
   test("a closer's counts are red only when a test failed, and only as its metadata says them", () => {
@@ -627,7 +618,7 @@ describe("a detector closing a gap", () => {
   })
 
   test("a detector's closing is never a grade of an answer: it closes no request (a guard)", () => {
-    const rows = build([rule, gapRow("open"), sel("ask"), call("land_it"), gapRow("closed")])
+    const rows = build([rule, gapRow("open"), sel("ask"), call("land_it"), sel("rc"), call("gap_recheck"), gapRow("closed")])
     expect(F.standing(rows, rows.length, rows.length)).toEqual([])
   })
 })

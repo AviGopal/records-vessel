@@ -72,9 +72,8 @@ describe("Wave 1 — cross-root template & nested-child credit in fold.ts", () =
     return { rows, add }
   }
 
-  test("[MUST-FAIL] gapClosures credits cross-root run/* minter at gamma and nested child template_ref at gamma / gamma^2, matching gapClosuresScan", () => {
+  test("[MUST-FAIL] gapObservations credits cross-root run/* parent and child minters at gamma via reached()", () => {
     const { rows, add } = mk()
-    add("credits", "owner", { target: "gap", by_call: "git_land" })
     add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12 })
 
     // Root A mints child template; Root B mints parent template
@@ -86,27 +85,28 @@ describe("Wave 1 — cross-root template & nested-child credit in fold.ts", () =
     const parentMintSel = add("selection", "walk", { arm: "treated", root: gB.id, a: "produce/activity_template/ch1", cell: "produce/activity_template/ch1|mintB", pool_refs: [gB.id] })
     const parentTpl = add("activity_template", "described", { selection_ref: parentMintSel.id, calls: [{ shape: "activity_template", pointer: { id: childTpl.id } }, { shape: "git_land", pointer: {} }] })
 
-    // Root C runs parentTpl (which runs childTpl via nested hop template_ref) and lands git_land, closing gC
+    // Root C runs parentTpl (which runs childTpl via nested hop template_ref) and lands git_land, then gap_recheck passes
     const gC = add("gap", "detector", { gap_id: "gC", status: "open" })
     const ctx = "|gap,asker:detector,age:0"
     const runSel = add("selection", "walk", { arm: "treated", root: gC.id, a: `run/${parentTpl.id}`, cell: `run/${parentTpl.id}${ctx}`, pool_refs: [gC.id] })
     add("hop", "walk", { phase: "started", kind: "run", call_id: "c-child", pointer_type: "activity_template", template_ref: childTpl.id, selection_ref: runSel.id })
     add("hop", "walk", { phase: "ended", kind: "run", call_id: "c-child", template_ref: childTpl.id, selection_ref: runSel.id })
     add("hop", "walk", { phase: "started", kind: "run", call_id: "c-land", pointer_type: "git_land", selection_ref: runSel.id })
-    add("hop", "walk", { phase: "ended", kind: "run", call_id: "c-land", selection_ref: runSel.id })
+    add("hop", "walk", { phase: "ended", kind: "run", call_id: "c-land", selection_ref: runSel.id, output: { shape: "gitLand", head: "h1", tree: "t1" } })
+    const rcSel = add("selection", "walk", { arm: "treated", root: gC.id, a: "call/gap_recheck", cell: "call/gap_recheck|gC", pool_refs: [gC.id] })
+    add("hop", "walk", { phase: "started", kind: "call", call_id: "c-rc", pointer_type: "gap_recheck", selection_ref: rcSel.id })
+    add("hop", "walk", { phase: "ended", kind: "call", call_id: "c-rc", selection_ref: rcSel.id, output: { shape: "gapObservation", gap_id: "gC", land_call_id: "c-land", commit: "h1", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true } })
     add("gap", "detector", { gap_id: "gC", status: "closed" })
 
     const head = rows[rows.length - 1]!.seq
-    const lazy = F.gapClosures(rows, head, head)
-    const scan = F.gapClosuresScan(rows, head, head)
-    expect(plain(lazy)).toEqual(plain(scan))
-    expect(lazy.length).toBe(1)
-    expect(lazy[0]!.ok).toBe(true)
-    const w = lazy[0]!.weights
+    const obs = F.gapObservations(rows, head, head)
+    expect(plain(obs)).toEqual(plain(F.fresh.gapObservations(rows, head, head)))
+    expect(obs.length).toBe(1)
+    expect(obs[0]!.ok).toBe(true)
+    const w = obs[0]!.weights
     expect(w.get(`run/${parentTpl.id}${ctx}`)).toBe(1)
     expect(w.get("produce/activity_template/ch1|mintB")).toBeCloseTo(0.7)
-    expect(w.get(`run/${childTpl.id}${ctx}`)).toBeCloseTo(0.7)
-    expect(w.get("produce/activity_template/ch1|mintA")).toBeCloseTo(0.49)
+    expect(w.get("produce/activity_template/ch1|mintA")).toBeCloseTo(0.7)
   })
 
   test("[MUST-FAIL] nested child template_ref is traversed by reached() and debited in moveFailures on run failure", () => {
@@ -181,7 +181,10 @@ describe("Wave 1 — forward-arm context|<target>|<context_shape> posteriors", (
     add("request", "described", { selection_ref: sReq3.id, input_refs: [g3.id, diff3.id], uses: [diff3.id], pointer: { type: "git_land" } })
     const sLand3 = add("selection", "walk", { arm: "treated", root: g3.id, a: "call/git_land", cell: "call/git_land|gap", pool_refs: [g3.id] })
     add("hop", "walk", { phase: "started", kind: "call", call_id: "cl3", pointer_type: "git_land", selection_ref: sLand3.id })
-    add("hop", "walk", { phase: "ended", kind: "call", call_id: "cl3", selection_ref: sLand3.id })
+    add("hop", "walk", { phase: "ended", kind: "call", call_id: "cl3", selection_ref: sLand3.id, output: { shape: "gitLand", head: "h3", tree: "t3" } })
+    const sRc3 = add("selection", "walk", { arm: "treated", root: g3.id, a: "call/gap_recheck", cell: "call/gap_recheck|gap", pool_refs: [g3.id] })
+    add("hop", "walk", { phase: "started", kind: "call", call_id: "crc3", pointer_type: "gap_recheck", selection_ref: sRc3.id })
+    add("hop", "walk", { phase: "ended", kind: "call", call_id: "crc3", selection_ref: sRc3.id, output: { shape: "gapObservation", gap_id: "g3", land_call_id: "cl3", commit: "h3", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true } })
     add("gap", "detector", { gap_id: "g3", status: "closed" })
 
     const head = rows[rows.length - 1]!.seq
@@ -221,7 +224,10 @@ describe("Wave 1 — autonomous earned(), 1-selection post-close window, and ope
     await r.write(NODE_KEY, { shape: "hop", call_id: "ce1", phase: "ended", kind: "call", selection_ref: sEdit.id, input_refs: [sEdit.id] }, walk)
     const sLand = await r.select(gOpen.id, { a: "call/git_land", cell: "call/git_land|gap" })
     await r.write(NODE_KEY, { shape: "hop", call_id: "cl1", phase: "started", kind: "call", pointer_type: "git_land", selection_ref: sLand.id, input_refs: [sLand.id] }, walk)
-    await r.write(NODE_KEY, { shape: "hop", call_id: "cl1", phase: "ended", kind: "call", selection_ref: sLand.id, input_refs: [sLand.id] }, walk)
+    await r.write(NODE_KEY, { shape: "hop", call_id: "cl1", phase: "ended", kind: "call", selection_ref: sLand.id, output: { shape: "gitLand", head: "h-land", tree: "t-land" }, input_refs: [sLand.id] }, walk)
+    const sRc = await r.select(gOpen.id, { a: "call/gap_recheck", cell: "call/gap_recheck|gap" })
+    await r.write(NODE_KEY, { shape: "hop", call_id: "crc1", phase: "started", kind: "call", pointer_type: "gap_recheck", selection_ref: sRc.id, input_refs: [sRc.id] }, walk)
+    await r.write(NODE_KEY, { shape: "hop", call_id: "crc1", phase: "ended", kind: "call", selection_ref: sRc.id, output: { shape: "gapObservation", gap_id: "g-land", land_call_id: "cl1", commit: "h-land", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true }, input_refs: [sRc.id] }, walk)
     const gClose = await r.write(NODE_KEY, { shape: "gap", gap_id: "g-land", status: "closed" }, detector)
 
     // Immediately after credited close: gClose stays in episodes().roots for 1 extraction selection, with full episode rows
@@ -338,7 +344,10 @@ describe("Wave 1 — certainty-driven resolver graduation detector", () => {
       const g = await r.write(NODE_KEY, { shape: "gap", gap_id: `g-run-${idx}`, status: "open" }, detector)
       const s = await r.select(g.id, { a: `run/${tpl.id}`, cell: `run/${tpl.id}|gap,asker:detector,age:0` })
       await r.write(NODE_KEY, { shape: "hop", call_id: `c-${idx}`, phase: "started", kind: "run", pointer_type: "git_land", selection_ref: s.id, input_refs: [s.id] }, walk)
-      await r.write(NODE_KEY, { shape: "hop", call_id: `c-${idx}`, phase: "ended", kind: "run", selection_ref: s.id, input_refs: [s.id] }, walk)
+      await r.write(NODE_KEY, { shape: "hop", call_id: `c-${idx}`, phase: "ended", kind: "run", selection_ref: s.id, output: { shape: "gitLand", head: `h-${idx}`, tree: `t-${idx}` }, input_refs: [s.id] }, walk)
+      const rc = await r.select(g.id, { a: "call/gap_recheck", cell: "call/gap_recheck|gap" })
+      await r.write(NODE_KEY, { shape: "hop", call_id: `crc-${idx}`, phase: "started", kind: "call", pointer_type: "gap_recheck", selection_ref: rc.id, input_refs: [rc.id] }, walk)
+      await r.write(NODE_KEY, { shape: "hop", call_id: `crc-${idx}`, phase: "ended", kind: "call", selection_ref: rc.id, output: { shape: "gapObservation", gap_id: `g-run-${idx}`, land_call_id: `c-${idx}`, commit: `h-${idx}`, on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true }, input_refs: [rc.id] }, walk)
       await r.write(NODE_KEY, { shape: "gap", gap_id: `g-run-${idx}`, status: "closed" }, detector)
     }
 

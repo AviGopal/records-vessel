@@ -4,7 +4,7 @@
 // failed, so credit is not stopped there; a failure of a status the window does not name, outside its span, under a
 // retracted window, or under one not the owner's, still fails its move.
 import { describe, expect, test } from "bun:test"
-import { gapClosures, gapClosuresScan, indexOf, landGrades } from "../src/fold"
+import { gapObservations, indexOf, landGrades } from "../src/fold"
 import type { Row } from "../src/store"
 
 let seq = 0
@@ -54,45 +54,50 @@ describe("a move cut inside an owner's infra window is not a failed move", () =>
 })
 
 describe("a gap closure credits a selection whose call was cut inside a window", () => {
-  // a selection holding the open gap row lands the change (git_land ended); a second one holding it had its call cut
+  // a selection holding the open gap row edits & lands via frontier -> counterfactual gap_recheck; a second one holding it had its call cut
   const store = (marked: boolean) => {
     seq = 0
     const rows: Row[] = []
-    add(rows, { shape: "credits", role: "owner", writer: "owner", target: "gap", by_call: "git_land" })
+    add(rows, { shape: "credits", role: "owner", writer: "owner", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 1, depth: 8 })
     const open = add(rows, { shape: "gap", role: "detector", writer: "detector", gap_id: "g1", status: "open" })
     const cutSel = sel(rows, "call/x|cut", [open.id])
+    const cutOut = add(rows, { shape: "fileEditResult", role: "walk", writer: "walk", selection_ref: cutSel.id, call_id: "ce1", ok: true })
     const f = cut(rows, cutSel)
-    const lander = sel(rows, "call/x|land", [open.id])
+    const lander = add(rows, { shape: "selection", role: "walk", writer: "walk", arm: "treated", cell: "call/x|land", a: "call/git_land", root: open.id, pool_refs: [open.id], frontier: { id: cutOut.id } })
     add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "started", call_id: "land-1", pointer_type: "git_land", selection_ref: lander.id })
-    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "land-1" })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "land-1", selection_ref: lander.id, output: { shape: "gitLand", head: "h1", tree: "t1" } })
+    const rc = add(rows, { shape: "selection", role: "walk", writer: "walk", arm: "treated", cell: "call/gap_recheck|rc", a: "call/gap_recheck", root: open.id, pool_refs: [open.id] })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "started", call_id: "rc-1", pointer_type: "gap_recheck", selection_ref: rc.id })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "rc-1", selection_ref: rc.id, output: { shape: "gapObservation", gap_id: "g1", land_call_id: "land-1", commit: "h1", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true } })
     if (marked) window(rows, f.seq - 1, f.seq + 1)
     add(rows, { shape: "gap", role: "detector", writer: "detector", gap_id: "g1", status: "closed" })
     return rows
   }
-  const cells = (gs: Array<{ cells: Set<string>; refused?: string }>) => gs.filter((g) => g.refused === undefined).flatMap((g) => [...g.cells]).sort()
-  test("[MUST-FAIL] marked: the cut selection's cell is credited with the lander's; the full scan agrees", () => {
+  const cells = (gs: Array<{ cells: Set<string>; refused?: string; r?: number }>) => gs.filter((g) => g.refused === undefined && g.r === 1).flatMap((g) => [...g.cells]).filter((c) => c !== "call/gap_recheck|rc").sort()
+  test("[MUST-FAIL] marked: the cut selection's cell is credited with the lander's", () => {
     const rows = store(true)
-    expect(cells(gapClosures(rows, 1e9, 1e9))).toEqual(["call/x|cut", "call/x|land"])
-    expect(cells(gapClosuresScan(rows, 1e9, 1e9))).toEqual(["call/x|cut", "call/x|land"])
+    expect(cells(gapObservations(rows, 1e9, 1e9))).toEqual(["call/x|cut", "call/x|land"])
   })
   test("unmarked: the cut selection is a failed move, a stop, and is not credited (a guard)", () => {
     const rows = store(false)
-    expect(cells(gapClosures(rows, 1e9, 1e9))).toEqual(["call/x|land"])
-    expect(cells(gapClosuresScan(rows, 1e9, 1e9))).toEqual(["call/x|land"])
+    expect(cells(gapObservations(rows, 1e9, 1e9))).toEqual(["call/x|land"])
   })
   test("a failure of another role under a selection is no failed move: no stop, the closure credits it (a guard)", () => {
     seq = 0
     const rows: Row[] = []
-    add(rows, { shape: "credits", role: "owner", writer: "owner", target: "gap", by_call: "git_land" })
+    add(rows, { shape: "credits", role: "owner", writer: "owner", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 1, depth: 8 })
     const open = add(rows, { shape: "gap", role: "detector", writer: "detector", gap_id: "g1", status: "open" })
     const other = sel(rows, "call/x|other", [open.id])
+    const otherOut = add(rows, { shape: "fileEditResult", role: "walk", writer: "walk", selection_ref: other.id, call_id: "co1", ok: true })
     add(rows, { shape: "failure", role: "described", writer: "described", call_id: "c-other", selection_ref: other.id, status: 409, body: "conflict" })
-    const lander = sel(rows, "call/x|land", [open.id])
+    const lander = add(rows, { shape: "selection", role: "walk", writer: "walk", arm: "treated", cell: "call/x|land", a: "call/git_land", root: open.id, pool_refs: [open.id], frontier: { id: otherOut.id } })
     add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "started", call_id: "land-1", pointer_type: "git_land", selection_ref: lander.id })
-    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "land-1" })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "land-1", selection_ref: lander.id, output: { shape: "gitLand", head: "h1", tree: "t1" } })
+    const rc = add(rows, { shape: "selection", role: "walk", writer: "walk", arm: "treated", cell: "call/gap_recheck|rc", a: "call/gap_recheck", root: open.id, pool_refs: [open.id] })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "started", call_id: "rc-1", pointer_type: "gap_recheck", selection_ref: rc.id })
+    add(rows, { shape: "hop", role: "walk", writer: "walk", phase: "ended", call_id: "rc-1", selection_ref: rc.id, output: { shape: "gapObservation", gap_id: "g1", land_call_id: "land-1", commit: "h1", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true } })
     add(rows, { shape: "gap", role: "detector", writer: "detector", gap_id: "g1", status: "closed" })
-    expect(cells(gapClosures(rows, 1e9, 1e9))).toEqual(["call/x|land", "call/x|other"])
-    expect(cells(gapClosuresScan(rows, 1e9, 1e9))).toEqual(["call/x|land", "call/x|other"])
+    expect(cells(gapObservations(rows, 1e9, 1e9))).toEqual(["call/x|land", "call/x|other"])
   })
 })
 

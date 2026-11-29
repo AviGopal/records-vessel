@@ -134,11 +134,12 @@ describe("P0 — O(1) consumedOf via Index.childTemplates & 40k-row perf/parity"
   })
 })
 
-describe("P1 — concept_VcYgxGWWysKn: no credit from test verdicts, operational consequences credit", () => {
+describe("P1 — concept_VcYgxGWWysKn: no credit without counterfactual gap_recheck, operational consequences credit", () => {
   const buildGapWorld = (opts: {
     creditsExtra?: Record<string, unknown>
     openFields?: Record<string, unknown>
     closeFields?: Record<string, unknown>
+    recheck?: { before: string; after: string }
   }) => {
     const T0 = Date.parse("2099-01-01T10:00:00Z")
     let seq = 0
@@ -150,82 +151,64 @@ describe("P1 — concept_VcYgxGWWysKn: no credit from test verdicts, operational
     }
     add("credits", "owner", { target: "gap", by_call: "git_land", ...(opts.creditsExtra ?? {}) })
     add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 8 })
-    // Cross-root template minted on another gap
     const gMint = add("gap", "detector", { gap_id: "g-mint", status: "open" })
     const mintSel = add("selection", "walk", { arm: "treated", root: gMint.id, a: "produce/activity_template/ch1", cell: "produce/activity_template/ch1|mint", pool_refs: [gMint.id] })
     const tpl = add("activity_template", "described", { selection_ref: mintSel.id, calls: [{ shape: "git_land", pointer: {} }] })
 
-    // Target gap worked by run/tpl + git_land, then closed
     const gOpen = add("gap", "detector", { gap_id: "g-target", status: "open", ...(opts.openFields ?? {}) })
     const runSel = add("selection", "walk", { arm: "treated", root: gOpen.id, a: `run/${tpl.id}`, cell: `run/${tpl.id}|gap`, pool_refs: [gOpen.id] })
     add("hop", "walk", { phase: "started", kind: "run", call_id: "cl1", pointer_type: "git_land", selection_ref: runSel.id })
-    add("hop", "walk", { phase: "ended", kind: "run", call_id: "cl1", selection_ref: runSel.id })
+    add("hop", "walk", { phase: "ended", kind: "run", call_id: "cl1", selection_ref: runSel.id, output: { shape: "gitLand", head: "h1", tree: "t1" } })
+    if (opts.recheck) {
+      const rcSel = add("selection", "walk", { arm: "treated", root: gOpen.id, a: "call/gap_recheck", cell: "call/gap_recheck|gap", pool_refs: [gOpen.id] })
+      add("hop", "walk", { phase: "started", kind: "call", call_id: "crc1", pointer_type: "gap_recheck", selection_ref: rcSel.id })
+      add("hop", "walk", { phase: "ended", kind: "call", call_id: "crc1", selection_ref: rcSel.id, output: { shape: "gapObservation", gap_id: "g-target", land_call_id: "cl1", commit: "h1", on_branch: true, range_is_walks: true, before: opts.recheck.before, after: opts.recheck.after, check_files_untouched: true } })
+    }
     const gClose = add("gap", "detector", { gap_id: "g-target", status: "closed", ...(opts.closeFields ?? {}) })
     return { rows, head: gClose.seq, runCell: `run/${tpl.id}|gap`, mintCell: "produce/activity_template/ch1|mint" }
   }
 
-  test("[MUST-FAIL] named_tests_pass, named_tests_absent, and category failing_test closes are refused as test_verdict with zero credit and zero gather", () => {
+  test("[MUST-FAIL] closing without counterfactual gap_recheck (including named_tests_pass / absent) gives zero credit", () => {
     const cases = [
-      { name: "named_tests_pass", closeFields: { closed_reason: "named_tests_pass" } },
-      { name: "named_tests_absent", closeFields: { closed_reason: "named_tests_absent" } },
-      { name: "category failing_test on open", openFields: { category: "failing_test" } },
-      { name: "category failing_test on close", closeFields: { category: "failing_test" } },
+      { closeFields: { closed_reason: "named_tests_pass" } },
+      { closeFields: { closed_reason: "named_tests_absent" } },
+      { openFields: { category: "failing_test" } },
     ]
     for (const tc of cases) {
-      const w = buildGapWorld({ openFields: tc.openFields, closeFields: tc.closeFields })
-      const gatheredBefore = F.gapChainsGathered()
-      const lazy = F.gapClosures(w.rows, w.head, w.head)
-      const gatheredAfter = F.gapChainsGathered()
-      const scan = F.gapClosuresScan(w.rows, w.head, w.head)
-      expect(plain(lazy)).toEqual(plain(scan))
-      expect(gatheredAfter - gatheredBefore).toBe(0)
-      expect(lazy.length).toBe(1)
-      expect(lazy[0]!.ok).toBe(false)
-      expect(lazy[0]!.refused).toBe("test_verdict")
-      expect(lazy[0]!.cells.size).toBe(0)
+      const w = buildGapWorld(tc)
+      expect(F.gapObservations(w.rows, w.head, w.head)).toEqual([])
       const [pRun, pMint] = F.foldFrom(w.rows, [w.runCell, w.mintCell], w.head, w.head)
       expect(pRun!.alpha).toBe(1)
       expect(pMint!.alpha).toBe(1)
     }
   })
 
-  test("[MUST-FAIL] operational consequence close credits chain + cross-root minter; owner credits row overrides test_reasons/test_categories (Law 1)", () => {
+  test("[MUST-FAIL] counterfactual gap_recheck credits chain + cross-root minter; not_reproduced is refused", () => {
     const op = buildGapWorld({
       openFields: { category: "walk_failure" },
-      closeFields: { category: "walk_failure", closed_reason: "no failure of this class for 2000 rows, and its tool was called since without it" },
+      recheck: { before: "failed", after: "passed" },
+      closeFields: { category: "walk_failure", closed_reason: "verified" },
     })
-    const lazy = F.gapClosures(op.rows, op.head, op.head)
-    const scan = F.gapClosuresScan(op.rows, op.head, op.head)
-    expect(plain(lazy)).toEqual(plain(scan))
-    expect(lazy[0]!.ok).toBe(true)
-    expect(lazy[0]!.r).toBe(1)
+    const obs = F.gapObservations(op.rows, op.head, op.head)
+    expect(plain(obs)).toEqual(plain(F.fresh.gapObservations(op.rows, op.head, op.head)))
+    expect(obs[0]!.ok).toBe(true)
+    expect(obs[0]!.r).toBe(1)
     const [pRun, pMint] = F.foldFrom(op.rows, [op.runCell, op.mintCell], op.head, op.head)
     expect(pRun!.alpha).toBe(2)
     expect(pMint!.alpha).toBeCloseTo(1.7)
 
-    // Law 1 override: owner explicitly sets custom test_reasons / test_categories
-    const overrideAllow = buildGapWorld({
-      creditsExtra: { test_reasons: ["custom_test_reason"], test_categories: ["custom_test_cat"] },
-      openFields: { category: "failing_test" },
-      closeFields: { closed_reason: "named_tests_pass" },
-    })
-    expect(F.gapClosures(overrideAllow.rows, overrideAllow.head, overrideAllow.head)[0]!.ok).toBe(true)
-
-    const overrideBlock = buildGapWorld({
-      creditsExtra: { test_reasons: ["custom_test_reason"], test_categories: ["custom_test_cat"] },
-      closeFields: { closed_reason: "custom_test_reason" },
-    })
-    const blocked = F.gapClosures(overrideBlock.rows, overrideBlock.head, overrideBlock.head)[0]!
-    expect(blocked.ok).toBe(false)
-    expect(blocked.refused).toBe("test_verdict")
+    const notRepro = buildGapWorld({ recheck: { before: "not_reproduced", after: "passed" } })
+    const refused = F.gapObservations(notRepro.rows, notRepro.head, notRepro.head)[0]!
+    expect(refused.ok).toBe(false)
+    expect(refused.refused).toBe("not_reproduced")
   })
 
-  test("[MUST-FAIL] end-to-end store: test_verdict close does NOT earn templates, whereas operational consequence close DOES earn templates", async () => {
+  test("[MUST-FAIL] end-to-end store: plain detector close does NOT earn templates, whereas counterfactual gap_recheck close DOES earn", async () => {
     const r = await fresh()
     await r.arm()
-    await r.write(NODE_KEY, { shape: "credits", target: "gap", by_call: "git_land" }, owner)
+    await r.write(NODE_KEY, { shape: "credits", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12 }, owner)
 
-    // 1. Test-verdict close: named_tests_pass -> refused test_verdict -> template NOT earned
+    // 1. Plain detector close without gap_recheck -> template NOT earned
     const gTest = await r.write(NODE_KEY, { shape: "gap", gap_id: "g-test", status: "open", category: "failing_test" }, detector)
     const sLandT = await r.select(gTest.id, { a: "call/git_land", cell: "call/git_land|gap" })
     await r.write(NODE_KEY, { shape: "hop", call_id: "ct1", phase: "started", kind: "call", pointer_type: "git_land", selection_ref: sLandT.id, input_refs: [sLandT.id] }, walk)
@@ -235,14 +218,17 @@ describe("P1 — concept_VcYgxGWWysKn: no credit from test verdicts, operational
     await r.write(NODE_KEY, { shape: "gap", gap_id: "g-test", status: "closed", closed_reason: "named_tests_pass" }, detector)
     expect((await r.episodes()).shared.map((x) => x.id)).not.toContain(tplTest.id)
 
-    // 2. Operational consequence close: walk_failure -> credited -> template IS earned
+    // 2. Counterfactual gap_recheck close -> credited -> template IS earned
     const gOp = await r.write(NODE_KEY, { shape: "gap", gap_id: "g-op", status: "open", category: "walk_failure" }, detector)
     const sLandO = await r.select(gOp.id, { a: "call/git_land", cell: "call/git_land|gap" })
     await r.write(NODE_KEY, { shape: "hop", call_id: "co1", phase: "started", kind: "call", pointer_type: "git_land", selection_ref: sLandO.id, input_refs: [sLandO.id] }, walk)
-    await r.write(NODE_KEY, { shape: "hop", call_id: "co1", phase: "ended", kind: "call", selection_ref: sLandO.id, input_refs: [sLandO.id] }, walk)
+    await r.write(NODE_KEY, { shape: "hop", call_id: "co1", phase: "ended", kind: "call", selection_ref: sLandO.id, output: { shape: "gitLand", head: "h-op", tree: "t-op" }, input_refs: [sLandO.id] }, walk)
+    const sRcO = await r.select(gOp.id, { a: "call/gap_recheck", cell: "call/gap_recheck|gap" })
+    await r.write(NODE_KEY, { shape: "hop", call_id: "crco1", phase: "started", kind: "call", pointer_type: "gap_recheck", selection_ref: sRcO.id, input_refs: [sRcO.id] }, walk)
+    await r.write(NODE_KEY, { shape: "hop", call_id: "crco1", phase: "ended", kind: "call", selection_ref: sRcO.id, output: { shape: "gapObservation", gap_id: "g-op", land_call_id: "co1", commit: "h-op", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true }, input_refs: [sRcO.id] }, walk)
     const sTplO = await r.select(gOp.id, { a: "produce/activity_template/ch1", cell: "produce/activity_template/ch1|gap" })
     const tplOp = await r.write(NODE_KEY, { shape: "activity_template", sig: { in: ["gap"], out: ["gitLandResult"] }, calls: [{ shape: "git_land", pointer: {} }], selection_ref: sTplO.id, input_refs: [gOp.id] }, desc)
-    await r.write(NODE_KEY, { shape: "gap", gap_id: "g-op", status: "closed", category: "walk_failure", closed_reason: "no failure of this class for 2000 rows, and its tool was called since without it" }, detector)
+    await r.write(NODE_KEY, { shape: "gap", gap_id: "g-op", status: "closed", category: "walk_failure" }, detector)
     expect((await r.episodes()).shared.map((x) => x.id)).toContain(tplOp.id)
   })
 })

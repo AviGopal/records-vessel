@@ -156,7 +156,7 @@ describe("the fold does not read it", () => {
 
   test("[GUARD] every grade, the standing grades, the tally and the posteriors are the same with the served row as without it", () => {
     const without = same(build(false))
-    expect((without as unknown as { grades: unknown[] }).grades.length + (without as unknown as { promiseGrades: unknown[] }).promiseGrades.length).toBeGreaterThan(0)
+    expect((without as unknown as { grades: unknown[] }).grades.length).toBeGreaterThan(0)
     expect(same(build(true))).toEqual(without)
   })
 })

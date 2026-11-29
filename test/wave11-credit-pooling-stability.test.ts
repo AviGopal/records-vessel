@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Row } from "../src/store"
-import { computeStability, foldFrom, gapClosures, gapClosuresScan, gapObservations, tally, fresh } from "../src/fold"
+import { computeStability, foldFrom, gapObservations, tally, fresh } from "../src/fold"
 import { topologyExpansionGapsOf } from "../src/self-check"
 import { fake, freePort, healthy, run, until } from "./harness"
 
@@ -27,40 +27,34 @@ const row = (shape: string, role: string, rest: Record<string, unknown> = {}, tO
 }
 
 describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, and transport exclusion", () => {
-  test("[MUST-FAIL] w_use_win: 0 zeroes out r=1 use-win posterior inflation while keeping r=0 unused debits", () => {
+  test("[MUST-FAIL] unconsumed-superseded debit charges a replaced unconsumed described row without inflating consumed outputs", () => {
     seq = 0
     const credits = row("credits", "owner", {
-      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5, promise_window: 3, w_use_win: 0,
+      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5,
     })
-    const otherSchema = row("shape_schema", "owner", { target: "other", inputs: ["answer"] })
     const gap = row("gap", "detector", { gap_id: "g-use", status: "open" })
-    const s1 = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/answer/ch1", cell: "produce/answer|asker:detector,age:0", input_refs: [gap.id] })
-    const ans = row("answer", "described", { selection_ref: s1.id, root: gap.id, input_refs: [gap.id], text: "used" })
-    const sConsumed = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/other/ch1", cell: "produce/other|asker:detector,age:0", input_refs: [ans.id] })
-    const otherOut = row("other", "described", { selection_ref: sConsumed.id, root: gap.id, input_refs: [ans.id] })
-    const sUnused = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/unused_mv/ch1", cell: "produce/unused_mv|asker:detector,age:0", input_refs: [gap.id] })
-    const uRow = row("hint_x", "described", { selection_ref: sUnused.id, root: gap.id, input_refs: [gap.id] })
-    const f1 = row("selection", "walk", { arm: "treated", root: gap.id, a: "wait-for", cell: "wait-for|1", frontier: { id: uRow.id }, calls: ["fs_read"] })
-    const f2 = row("selection", "walk", { arm: "treated", root: gap.id, a: "wait-for", cell: "wait-for|2" })
-    const f3 = row("selection", "walk", { arm: "treated", root: gap.id, a: "wait-for", cell: "wait-for|3" })
-    const all = [credits, otherSchema, gap, s1, ans, sConsumed, otherOut, sUnused, uRow, f1, f2, f3]
-    const [pWin] = foldFrom(all, [String(s1.cell)], seq, seq)
-    const [pUnused] = foldFrom(all, [String(sUnused.cell)], seq, seq)
-    // w_use_win: 0 suppresses r=1 win on s1.cell (alpha stays 1), while unused sUnused is still debited (beta = 1.5).
-    expect(pWin.alpha).toBe(1)
-    expect(pUnused.beta).toBe(1.5)
+    const s1 = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/draft/ch1", cell: "produce/draft|asker:detector,age:0", input_refs: [gap.id] })
+    const d1 = row("draft", "described", { selection_ref: s1.id, root: gap.id, input_refs: [gap.id] })
+    const s2 = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/draft/ch2", cell: "produce/draft/ch2|asker:detector,age:0", input_refs: [gap.id] })
+    const d2 = row("draft", "described", { selection_ref: s2.id, root: gap.id, input_refs: [gap.id] })
+    const all = [credits, gap, s1, d1, s2, d2]
+    const [pSuperseded, pLatest] = foldFrom(all, [String(s1.cell), String(s2.cell)], seq, seq)
+    expect(pSuperseded.alpha).toBe(1)
+    expect(pSuperseded.beta).toBe(1.5)
+    expect(pLatest.beta).toBe(1)
   })
 
-  test("[MUST-FAIL] counterfactual gapObservations originates w_close credit, calibrates land_verdict, debits B4 repeats, and populates tally", () => {
+  test("[MUST-FAIL] counterfactual gapObservations originates w_close credit along reached(), calibrates land_verdict, debits B4 repeats, and populates tally", () => {
     seq = 0
     const credits = row("credits", "owner", {
-      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5, promise_window: 3, w_use_win: 0,
+      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 1, depth: 12, w_check: 0.5,
     })
     const gap = row("gap", "detector", { gap_id: "g-obs", status: "open", repo: "demo" })
     const sEdit = row("selection", "walk", { arm: "treated", root: gap.id, a: "call/fs_edit", cell: "call/fs_edit|asker:detector,age:0", input_refs: [gap.id] })
+    const editOut = row("fileEditResult", "walk", { selection_ref: sEdit.id, call_id: "ce-obs", ok: true })
     const sVerdict = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/land_verdict/gap/ch1", cell: "produce/land_verdict|asker:detector,age:0", input_refs: [gap.id] })
     const lv = row("land_verdict", "described", { selection_ref: sVerdict.id, root: gap.id, tree: "t".repeat(40), r: 1, input_refs: [gap.id] })
-    const sLand = row("selection", "walk", { arm: "treated", root: gap.id, a: "call/git_land", cell: "call/git_land|asker:detector,age:0", input_refs: [gap.id] })
+    const sLand = row("selection", "walk", { arm: "treated", root: gap.id, a: "call/git_land", cell: "call/git_land|asker:detector,age:0", frontier: { id: editOut.id }, input_refs: [gap.id] })
     const hLandS = row("hop", "walk", { phase: "started", kind: "call", call_id: "c-land-1", pointer_type: "git_land", selection_ref: sLand.id })
     const hLandE = row("hop", "walk", {
       phase: "ended", kind: "call", call_id: "c-land-1", selection_ref: sLand.id,
@@ -82,7 +76,7 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
     const r1 = makeRecheck(1)
     const r2 = makeRecheck(2)
     const r3 = makeRecheck(3)
-    const all = [credits, gap, sEdit, sVerdict, lv, sLand, hLandS, hLandE, ...r1, ...r2, ...r3]
+    const all = [credits, gap, sEdit, editOut, sVerdict, lv, sLand, hLandS, hLandE, ...r1, ...r2, ...r3]
 
     const obs = gapObservations(all, seq, seq)
     expect(obs.filter((g) => g.by === "detector" && g.ok && g.r === 1).length).toBe(1)
@@ -121,7 +115,8 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
     // Gap verified by gap_recheck while open and later closed by detector earns w_close ONCE (not 2 * w_close).
     const gOnce = row("gap", "detector", { gap_id: "g-once", status: "open", repo: "demo" })
     const sOnceEdit = row("selection", "walk", { arm: "treated", root: gOnce.id, a: "call/fs_edit", cell: "call/fs_edit|once", input_refs: [gOnce.id] })
-    const sOnceLand = row("selection", "walk", { arm: "treated", root: gOnce.id, a: "call/git_land", cell: "call/git_land|once", input_refs: [gOnce.id] })
+    const onceEditOut = row("fileEditResult", "walk", { selection_ref: sOnceEdit.id, call_id: "c-once-e", ok: true })
+    const sOnceLand = row("selection", "walk", { arm: "treated", root: gOnce.id, a: "call/git_land", cell: "call/git_land|once", frontier: { id: onceEditOut.id }, input_refs: [gOnce.id] })
     const hOnceLandS = row("hop", "walk", { phase: "started", kind: "call", call_id: "c-once-land", pointer_type: "git_land", selection_ref: sOnceLand.id })
     const hOnceLandE = row("hop", "walk", {
       phase: "ended", kind: "call", call_id: "c-once-land", selection_ref: sOnceLand.id,
@@ -134,16 +129,15 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
       output: { shape: "gapObservation", gap_id: "g-once", repo: "demo", call_id: "c-once-rc", land_call_id: "c-once-land", base: "b".repeat(40), commit: "e".repeat(40), on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true, named: ["x"] },
     })
     const gOnceClosed = row("gap", "detector", { gap_id: "g-once", status: "closed", repo: "demo" })
-    const gapRule = row("credits", "owner", { target: "gap", by_call: "git_land" })
-    const onceAll = [gapRule, credits, gOnce, sOnceEdit, sOnceLand, hOnceLandS, hOnceLandE, sOnceRc, hOnceRcS, hOnceRcE, gOnceClosed]
-    expect(gapClosures(onceAll, seq, seq).length).toBe(gapClosuresScan(onceAll, seq, seq).length)
+    const onceAll = [credits, gOnce, sOnceEdit, onceEditOut, sOnceLand, hOnceLandS, hOnceLandE, sOnceRc, hOnceRcS, hOnceRcE, gOnceClosed]
     const [pOnceEdit] = foldFrom(onceAll, [String(sOnceEdit.cell)], seq, seq)
     expect(pOnceEdit.alpha).toBe(2) // 1 + 1*w_close, NOT 3 (2*w_close)
 
     // Transient not_runnable gap_recheck does NOT poison seenPair or debit valid retry.
     const gRetry = row("gap", "detector", { gap_id: "g-retry", status: "open", repo: "demo" })
     const sRtEdit = row("selection", "walk", { arm: "treated", root: gRetry.id, a: "call/fs_edit", cell: "call/fs_edit|retry", input_refs: [gRetry.id] })
-    const sRtLand = row("selection", "walk", { arm: "treated", root: gRetry.id, a: "call/git_land", cell: "call/git_land|retry", input_refs: [gRetry.id] })
+    const rtEditOut = row("fileEditResult", "walk", { selection_ref: sRtEdit.id, call_id: "c-rt-e", ok: true })
+    const sRtLand = row("selection", "walk", { arm: "treated", root: gRetry.id, a: "call/git_land", cell: "call/git_land|retry", frontier: { id: rtEditOut.id }, input_refs: [gRetry.id] })
     const hRtLandS = row("hop", "walk", { phase: "started", kind: "call", call_id: "c-rt-land", pointer_type: "git_land", selection_ref: sRtLand.id })
     const hRtLandE = row("hop", "walk", {
       phase: "ended", kind: "call", call_id: "c-rt-land", selection_ref: sRtLand.id,
@@ -161,24 +155,11 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
       phase: "ended", kind: "call", call_id: "c-rt-2", selection_ref: sRt2.id,
       output: { shape: "gapObservation", gap_id: "g-retry", repo: "demo", call_id: "c-rt-2", land_call_id: "c-rt-land", base: "b".repeat(40), commit: "f".repeat(40), on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true, named: ["x"] },
     })
-    const rtAll = [credits, gRetry, sRtEdit, sRtLand, hRtLandS, hRtLandE, sRt1, hRt1S, hRt1E, sRt2, hRt2S, hRt2E]
+    const rtAll = [credits, gRetry, sRtEdit, rtEditOut, sRtLand, hRtLandS, hRtLandE, sRt1, hRt1S, hRt1E, sRt2, hRt2S, hRt2E]
     const [pRtEdit, pRtRc] = foldFrom(rtAll, [String(sRtEdit.cell), String(sRt2.cell)], seq, seq)
     expect(pRtEdit.alpha).toBe(2)
     expect(pRtRc.alpha).toBe(2)
     expect(pRtRc.beta).toBe(1)
-
-    // w_check: 0 with w_use_win: 0.25 must keep 0.25 win weight (not collapse 0 * 0.25 = 0).
-    const cZeroCheck = row("credits", "owner", {
-      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0, promise_window: 3, w_use_win: 0.25,
-    })
-    const oSch = row("shape_schema", "owner", { target: "other", inputs: ["answer"] })
-    const gZ = row("gap", "detector", { gap_id: "g-zw", status: "open" })
-    const sz1 = row("selection", "walk", { arm: "treated", root: gZ.id, a: "produce/answer/ch1", cell: "produce/answer|zw", input_refs: [gZ.id] })
-    const az = row("answer", "described", { selection_ref: sz1.id, root: gZ.id, input_refs: [gZ.id] })
-    const sz2 = row("selection", "walk", { arm: "treated", root: gZ.id, a: "produce/other/ch1", cell: "produce/other|zw", input_refs: [az.id] })
-    const oz = row("other", "described", { selection_ref: sz2.id, root: gZ.id, input_refs: [az.id] })
-    const [pZw] = foldFrom([cZeroCheck, oSch, gZ, sz1, az, sz2, oz], [String(sz1.cell)], seq, seq)
-    expect(pZw.alpha).toBe(1.25)
   })
 
   test("[MUST-FAIL] computeStability counts depth>=1 travelling credit into cells_reached and excludes self-cell/lapses", () => {
@@ -205,7 +186,8 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
     const nowMs = Date.now()
     const gOld = row("gap", "detector", { gap_id: "g-old-win", status: "open", repo: "demo" }, -7_200_000)
     const sOldEdit = row("selection", "walk", { arm: "treated", root: gOld.id, a: "call/fs_edit", cell: "call/fs_edit|old", input_refs: [gOld.id] }, -3_000_000)
-    const sOldLand = row("selection", "walk", { arm: "treated", root: gOld.id, a: "call/git_land", cell: "call/git_land|old", input_refs: [gOld.id] }, -2_000_000)
+    const oldEditOut = row("fileEditResult", "walk", { selection_ref: sOldEdit.id, call_id: "c-old-edit", ok: true }, -3_000_000)
+    const sOldLand = row("selection", "walk", { arm: "treated", root: gOld.id, a: "call/git_land", cell: "call/git_land|old", frontier: { id: oldEditOut.id }, input_refs: [gOld.id] }, -2_000_000)
     const hOldLandS = row("hop", "walk", { phase: "started", kind: "call", call_id: "c-old-land", pointer_type: "git_land", selection_ref: sOldLand.id }, -2_000_000)
     const hOldLandE = row("hop", "walk", {
       phase: "ended", kind: "call", call_id: "c-old-land", selection_ref: sOldLand.id,
@@ -217,7 +199,7 @@ describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, 
       phase: "ended", kind: "call", call_id: "c-old-rc", selection_ref: sOldRc.id,
       output: { shape: "gapObservation", gap_id: "g-old-win", repo: "demo", call_id: "c-old-rc", land_call_id: "c-old-land", base: "b".repeat(40), commit: "h".repeat(40), on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true, named: ["x"] },
     }, -60_000)
-    const stOldGap = computeStability([stRule, credits, gOld, sOldEdit, sOldLand, hOldLandS, hOldLandE, sOldRc, hOldRcS, hOldRcE], nowMs)
+    const stOldGap = computeStability([stRule, credits, gOld, sOldEdit, oldEditOut, sOldLand, hOldLandS, hOldLandE, sOldRc, hOldRcS, hOldRcE], nowMs)
     expect(stOldGap).toBeDefined()
     expect(stOldGap!.cells_reached).toBe(1) // sOldEdit only; sOldLand (depth-0 judged) and sOldRc (origin) excluded
   })
