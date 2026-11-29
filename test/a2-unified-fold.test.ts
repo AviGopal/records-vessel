@@ -249,4 +249,39 @@ describe("A2 Unified Pure Fold invariants", () => {
     expect(pEdit!.alpha).toBeCloseTo(1.7, 9) // bare-string hop.bound credited sFirstEdit at gamma^1 = 0.7
     expect(pRoot!.alpha).toBeGreaterThan(20) // observation timestamp T0, not 7d stale gRow.t
   })
+
+  test("[MUST-FAIL] open gap closed by counterfactual gap_recheck keeps 1 post-close selection window in episodes() then exits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rec-open-recheck-"))
+    const port = freePort()
+    const discovery = fake((path) => Response.json(path === "/heartbeat" ? { nextHeartbeatMs: 600000 } : { ok: true }))
+    const identity = fake(() => Response.json({ success: false }, { status: 401 }))
+    const vessel = run("src/index.ts", {
+      RECORDS_VESSEL_ID: "rec-open-recheck", RECORDS_PORT: String(port), DISCOVERY_URL: discovery.url,
+      RECORDS_ENDPOINT: `http://127.0.0.1:${port}`, RECORDS_DATA_DIR: dir, IDENTITY_VESSEL_URL: identity.url, METABOB_API_KEY: NODE_KEY,
+    })
+    stop = () => { vessel.kill(); discovery.stop(); identity.stop(); rmSync(dir, { recursive: true, force: true }) }
+    await healthy(port)
+    await until(() => discovery.seen.some((s) => s.path === "/register"), "/register")
+    const wr = async (role: string, row: object) => (await (await fetch(`http://127.0.0.1:${port}/v2/impulses/resolve`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `ApiKey ${NODE_KEY}` },
+      body: JSON.stringify({ impulse: { pointer: { type: "record_write", writer: role === "owner" ? "owner" : WALK, role, row } } }),
+    })).json()) as { id: string }
+    await wr("owner", { shape: "arm", vessel_id: WALK, arm: "treated" })
+    const g = await wr("detector", { shape: "gap", gap_id: "g-open-obs", status: "open" })
+    const sL = await wr("walk", { shape: "selection", arm: "treated", root: g.id, a: "call/git_land", cell: "call/git_land|g" })
+    await wr("walk", { shape: "hop", call_id: "cl-o", phase: "started", kind: "call", pointer_type: "git_land", selection_ref: sL.id })
+    await wr("walk", { shape: "hop", call_id: "cl-o", phase: "ended", kind: "call", selection_ref: sL.id, output: { shape: "gitLand", head: "h-o", tree: "t-o" } })
+    const sR = await wr("walk", { shape: "selection", arm: "treated", root: g.id, a: "call/gap_recheck", cell: "call/gap_recheck|g" })
+    await wr("walk", { shape: "hop", call_id: "cr-o", phase: "started", kind: "call", pointer_type: "gap_recheck", selection_ref: sR.id })
+    await wr("walk", { shape: "hop", call_id: "cr-o", phase: "ended", kind: "call", selection_ref: sR.id, output: { shape: "gapObservation", gap_id: "g-open-obs", land_call_id: "cl-o", commit: "h-o", on_branch: true, range_is_walks: true, before: "failed", after: "passed", check_files_untouched: true } })
+    const readRootIds = async () => ((await (await fetch(`http://127.0.0.1:${port}/v2/impulses/resolve`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `ApiKey ${NODE_KEY}` },
+      body: JSON.stringify({ impulse: { pointer: { type: "record_read", episode: WALK, roots: "all" } } }),
+    })).json()) as { roots: Array<{ root: { id: string } }> }).roots.map((x) => x.root.id)
+    expect(await readRootIds()).toContain(g.id)
+    await wr("walk", { shape: "selection", arm: "treated", root: g.id, a: "produce/answer", cell: "produce/answer|g" })
+    expect(await readRootIds()).not.toContain(g.id)
+    const gClose = await wr("detector", { shape: "gap", gap_id: "g-open-obs", status: "closed" })
+    expect(await readRootIds()).not.toContain(gClose.id)
+  })
 })

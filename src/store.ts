@@ -76,28 +76,34 @@ const holdFacts = (): Fact[] => {
   return [...latest.values()].filter((r) => r.retired !== true && typeof r.fact === "object" && r.fact !== null && !Array.isArray(r.fact)).map((r) => ({ id: r.id, prefix: String(r.reason_prefix), fact: r.fact as Record<string, unknown> }))
 }
 const factRowOf = (r: Row, facts: Fact[]): Fact | undefined => { const h = holdOf(r); return h.hold ? facts.find((f) => h.reason.startsWith(f.prefix)) : undefined }
-const verifiedClosureIds = (all: Row[], atSeq: number): Set<string> => {
-  const obs = gapObservations(all, atSeq, atSeq).filter((g) => g.by === DETECTOR)
+const verifiedClosureIds = (all: Row[], atSeq: number): { ids: Set<string>; closedAt: Map<string, number> } => {
+  const obs = gapObservations(all, atSeq, atSeq).filter((g) => g.by === DETECTOR), byId = new Map(all.map((r) => [r.id, r]))
   const failedEpKeys = new Set(obs.filter((g) => g.ok && g.r === 0).map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
   const winObs = obs.filter((g) => g.ok && g.r === 1 && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey)))
-  const winEpKeys = new Set(winObs.map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined)), ids = new Set(winObs.map((g) => g.id))
-  if (winEpKeys.size > 0) forEachGapEpisode(all, (gapId, open, c, isClosed) => { if (!winEpKeys.has(`${gapId}|${open[0]}`)) return; if (isClosed) { for (const id of open) ids.add(id); ids.add(c.id) } else ids.add(c.id) })
-  return ids
+  const winEpSeq = new Map<string, number>(), ids = new Set(winObs.map((g) => g.id)), closedAt = new Map<string, number>()
+  for (const g of winObs) if (g.episodeGapKey !== undefined) { const s = byId.get(g.originId ?? g.id)?.seq ?? 0; winEpSeq.set(g.episodeGapKey, Math.max(winEpSeq.get(g.episodeGapKey) ?? 0, s)) }
+  if (winEpSeq.size > 0) forEachGapEpisode(all, (gapId, open, c, isClosed) => {
+    const obsSeq = winEpSeq.get(`${gapId}|${open[0]}`); if (obsSeq === undefined) return
+    if (isClosed) { for (const id of open) ids.add(id); ids.add(c.id); closedAt.set(c.id, obsSeq) }
+    else if (c.seq <= obsSeq) { ids.add(c.id); closedAt.set(c.id, obsSeq) }
+  })
+  return { ids, closedAt }
 }
 const openGaps = (from: Row[]): Row[] => {
   const latest = new Map<string, Row>(), facts = holdFacts(), latestRepos = new Map<string, Row>()
   for (const r of from) { if (r.shape === GAP && r.role === DETECTOR && r.gap_id !== undefined) latest.set(String(r.gap_id), r); if (r.shape === REPOSITORY && r.role === OWNER && typeof r.repo === "string") latestRepos.set(String(r.repo), r) }
   const ownerRepos = new Set([...latestRepos.values()].filter((r) => r.retired !== true && typeof r.branch === "string" && r.branch !== "").map((r) => String(r.repo)))
   const eligible = [...latest.values()].filter((r) => !(holdOf(r).hold && factRowOf(r, facts) === undefined) && r.check_runnable !== false && metaOf(r).check_runnable !== false && r.walkable !== false && !(ownerRepos.size > 0 && typeof r.repo === "string" && r.repo !== "" && r.repo !== "super" && !ownerRepos.has(r.repo)))
-  const open = eligible.filter((r) => r.status === "open"), closedCands = eligible.filter((r) => r.status === "closed"); if (closedCands.length === 0) return open
-  const okClosures = verifiedClosureIds(from, from.reduce((m, r) => Math.max(m, r.seq), 0)), creditedClosed = closedCands.filter((r) => okClosures.has(r.id)); if (creditedClosed.length === 0) return open
+  const { ids: okClosures, closedAt } = verifiedClosureIds(from, from.reduce((m, r) => Math.max(m, r.seq), 0))
+  const open = eligible.filter((r) => r.status === "open" && !okClosures.has(r.id)), creditedClosed = eligible.filter((r) => okClosures.has(r.id)); if (creditedClosed.length === 0) return open
   const byGap = detectorGapsById(from), sels = from.filter((x) => x.shape === SELECTION)
   return [...open, ...creditedClosed.filter((r) => {
+    const sinceSeq = closedAt.get(r.id) ?? r.seq
     const same = (byGap.get(String(r.gap_id)) ?? []).filter((x) => x.seq <= r.seq).sort((a, b) => a.seq - b.seq)
     const prev = same.filter((x) => x.status !== "open" && x.seq < r.seq).at(-1)?.seq ?? 0, epIds = new Set(same.filter((x) => x.seq > prev && x.seq <= r.seq).map((x) => x.id))
-    if (sels.some((s) => s.seq > r.seq && ((typeof s.root === "string" && epIds.has(s.root)) || [s.pool_refs, s.input_refs].flat().some((id) => epIds.has(String(id)))))) return false
-    const postSelIds = new Set(sels.filter((s) => s.seq > r.seq).map((s) => s.id))
-    return !from.some((t) => t.shape === ACTIVITY_TEMPLATE && t.seq > r.seq && postSelIds.has(String(t.selection_ref)) && [t.input_refs].flat().some((id) => epIds.has(String(id))))
+    if (sels.some((s) => s.seq > sinceSeq && ((typeof s.root === "string" && epIds.has(s.root)) || [s.pool_refs, s.input_refs].flat().some((id) => epIds.has(String(id)))))) return false
+    const postSelIds = new Set(sels.filter((s) => s.seq > sinceSeq).map((s) => s.id))
+    return !from.some((t) => t.shape === ACTIVITY_TEMPLATE && t.seq > sinceSeq && postSelIds.has(String(t.selection_ref)) && [t.input_refs].flat().some((id) => epIds.has(String(id))))
   })]
 }
 const askShapes = (): Set<string> | undefined => declaredAsks(rows)
@@ -152,9 +158,9 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
   return out
 }
 const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> } => {
-  const byId = new Map(rows.map((r) => [r.id, r])), episodeKey = new Map<string, string>(), okClosures = verifiedClosureIds(rows, seq)
+  const byId = new Map(rows.map((r) => [r.id, r])), episodeKey = new Map<string, string>(), { ids: okClosures } = verifiedClosureIds(rows, seq)
   const done = new Set(standing(rows, seq, seq).filter((k) => k.r === 1 && k.by === PERSON).flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
-  if (okClosures.size > 0) forEachGapEpisode(rows, (_gapId, open, c, isClosed) => { if (!okClosures.has(c.id)) return; for (const id of open) { done.add(id); episodeKey.set(id, c.id) }; if (isClosed) { done.add(c.id); episodeKey.set(c.id, c.id) } })
+  if (okClosures.size > 0) forEachGapEpisode(rows, (_gapId, open, c, isClosed) => { if (!okClosures.has(c.id)) return; for (const id of open) { done.add(id); episodeKey.set(id, open[0]!) }; if (isClosed) { done.add(c.id); episodeKey.set(c.id, open[0]!) } })
   return { done, episodeKey, byId }
 }
 export const isRetiredByNegativeLift = (stats: { n: number; alpha: number; beta: number }): boolean => { if (stats.n < 6) return false; const tot = stats.alpha + stats.beta, p = stats.alpha / tot; return p + 1.28155 * Math.sqrt((p * (1 - p)) / (tot + 1)) < 0.40 }
