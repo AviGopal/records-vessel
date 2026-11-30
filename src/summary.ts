@@ -38,7 +38,7 @@ const valuesAt = (row: unknown, path: string[]): unknown[] => {
   return at.flatMap((v) => (Array.isArray(v) ? v : [v]))
 }
 export const summarize = (rows: Row[], shape: string, fields: string[], top?: number): Summary => {
-  const n = Math.min(Math.max(1, Math.floor(Number(top ?? TOP_MAX))), TOP_MAX), of = rows.filter((r) => r.shape === shape), out: Record<string, FieldSummary> = {}
+  const n = Math.min(Math.max(1, Math.floor(Number(top ?? TOP_MAX))), TOP_MAX), of = rows.filter((r) => r.shape === shape), out: Record<string, FieldSummary> = Object.create(null) as Record<string, FieldSummary>
   for (const f of fields.slice(0, FIELDS_MAX).map(String)) {
     if (f.split(".").some((seg) => NEVER.test(seg))) { out[f] = { refused: "who wrote a row, or a key, is never summarized" }; continue }
     const counts = new Map<string, number>(); let missing = 0, long = 0, withheld = 0

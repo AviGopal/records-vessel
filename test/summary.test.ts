@@ -86,6 +86,12 @@ describe("the summary", () => {
     expect(Object.keys(s.fields).length).toBe(2)
   })
 
+  test("[MUST-FAIL] summary fields accumulator does not inherit Object prototype properties", () => {
+    const s = summarize([], "request", ["pointer.type"])
+    expect("toString" in s.fields).toBe(false)
+    expect("constructor" in s.fields).toBe(false)
+  })
+
   test("[MUST-FAIL] top is capped at the declared maximum (deployment)", () => {
     const rows = Array.from({ length: 60 }, (_, i) => row("hop", { pointer_type: `t${i}` }))
     expect(summarize(rows, "hop", ["pointer_type"], 50).fields.pointer_type).toMatchObject({ distinct: 60 })
