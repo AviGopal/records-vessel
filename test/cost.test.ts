@@ -49,6 +49,14 @@ describe("what the line says of the query", () => {
     expect(lines[0]).not.toContain("root-abc")
     expect(lines[0]).toEndWith("query answer refs_to:10 where{role:8,note:18}")
   })
+
+  test("[MUST-FAIL] an array query is outlined as array, never as an object with index fields", () => {
+    const rows: Row[] = [outcome()]
+    const lines: string[] = []
+    costed("record_read", [{ shape: "outcome", note: "private words" }], () => grades(rows, seq, seq), (l) => lines.push(l))
+    expect(lines[0]).toEndWith("query array")
+    expect(lines[0]).not.toContain("0:")
+  })
 })
 
 describe("the cost on the answer", () => {
