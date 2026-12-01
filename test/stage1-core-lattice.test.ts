@@ -125,4 +125,22 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
     rows.push(sCheck)
     expect(verifySelections(rows, [sCheck]).mismatches).toEqual([])
   })
+
+  test("[MUST-FAIL] incremental head psiFrom matches cold psiFrom bit-for-bit across multi-step appends", () => {
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.9, depth: 8 })]
+    const ask = mk("z_ask", "detector", {}); rows.push(ask)
+    const s1 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_a", cell: "call/z_a|z_ask", input_refs: [ask.id] })
+    const o1 = mk("z_mid", "walk", { selection_ref: s1.id, input_refs: [ask.id] })
+    rows.push(s1, o1)
+    const inc1 = foldFrom(rows, ["call/z_a|z_ask"], 1e9, seq, { psi: true })
+    expect(inc1[0]!.psi).toEqual(foldFrom([...rows], ["call/z_a|z_ask"], 1e9, seq, { psi: true })[0]!.psi)
+    const s2 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_b", cell: "call/z_b|z_mid", input_refs: [o1.id] })
+    const o2 = mk("z_done", "walk", { selection_ref: s2.id, input_refs: [o1.id] })
+    rows.push(s2, o2)
+    const inc2 = foldFrom(rows, ["call/z_a|z_ask", "call/z_b|z_mid"], 1e9, seq, { psi: true })
+    const cold2 = foldFrom([...rows], ["call/z_a|z_ask", "call/z_b|z_mid"], 1e9, seq, { psi: true })
+    expect(inc2[0]!.psi).toEqual(cold2[0]!.psi)
+    expect(inc2[1]!.psi).toEqual(cold2[1]!.psi)
+    expect(inc2[0]!.psi?.z_done).toBeCloseTo(0.9, 6)
+  })
 })
