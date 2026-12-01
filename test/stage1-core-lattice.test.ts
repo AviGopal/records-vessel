@@ -178,11 +178,43 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
       expect(dRoot.delta).toBe(true)
       expect(dRoot.rows.map((r) => r.id)).toEqual([note.id])
     } finally {
-      for (const k of ["RECORDS_DATA_DIR", "RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "IDENTITY_URL", "METABOB_API_KEY"]) {
+      for (const k of ["RECORDS_DATA_DIR", "RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "IDENTITY_VESSEL_URL", "METABOB_API_KEY"]) {
         if (prevEnv[k] === undefined) delete process.env[k]
         else process.env[k] = prevEnv[k]
       }
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test("[MUST-FAIL] independent detector artifact verdicts credit multi-hop chains, override noisy person, and flip computeStability keeps_up on reuse", async () => {
+    const { computeStability } = await import("../src/fold")
+    seq = 0
+    const now = Date.now()
+    const mkT = (shape: string, role: string, extra: Record<string, unknown> = {}): Row =>
+      ({ shape, role, writer: role, id: `${shape}-${++seq}`, seq, t: new Date(now - 5000 + seq * 10).toISOString(), input_refs: [], ...extra }) as Row
+    const rows: Row[] = [
+      mkT("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.9, depth: 8 }),
+      mkT("credits", "owner", { target: "stability", window_s: 3600 }),
+    ]
+    for (let i = 0; i < 3; i++) {
+      const ask = mkT("z_ask", "detector", { k: i })
+      const s1 = mkT("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_s1@good", cell: "call/z_s1@good|z_ask", input_refs: [ask.id] })
+      const r1 = mkT("z_r1", "walk", { selection_ref: s1.id, input_refs: [ask.id] })
+      const s2 = mkT("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_s2", cell: "call/z_s2|z_r1", input_refs: [r1.id] })
+      const r2 = mkT("z_r2", "walk", { selection_ref: s2.id, input_refs: [r1.id] })
+      const det = mkT("z_sensor_ok", "detector", { r: 1, input_refs: [ask.id, r2.id] })
+      rows.push(ask, s1, r1, s2, r2, det)
+      if (i === 0) {
+        const st1 = computeStability(rows, now)
+        expect(st1?.cells_reached).toBe(1)
+        expect(st1?.keeps_up).toBe(false)
+      }
+    }
+    const [p1, p2] = foldFrom(rows, ["call/z_s1@good|z_ask", "call/z_s2|z_r1"], 1e9, seq)
+    expect(p1!.alpha).toBeCloseTo(1 + 3 * 0.9, 5)
+    expect(p2!.alpha).toBeCloseTo(4, 5)
+    const st3 = computeStability(rows, now)
+    expect(st3?.cells_reached).toBe(3)
+    expect(st3?.keeps_up).toBe(true)
   })
 })

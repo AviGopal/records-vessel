@@ -13,8 +13,8 @@ export type Tally = { written: { answer: number; lapse: number; detector: number
 export type Refold = { fold: string; rows: number; ms: number }
 type PsiBucket = { sum: Record<string, number>; n: number }
 type PsiState = { gamma: number; maxD: number; len: number; produced: Map<string, Set<string>>; fwd: Map<string, string[]>; rev: Map<string, string[]>; occBySel: Map<string, PsiMap>; byCell: Map<string, PsiBucket>; byAsker: Map<string, Map<string, PsiBucket>>; byMove: Map<string, PsiBucket>; byKind: Map<string, PsiBucket> }
-type ConsState = { len: number; consumedIds: Set<string>; consumersById: Map<string, Row[]> }
-type HeadCache = { len: number; val: unknown; nextDueAt?: number }
+type ConsState = { len: number; maxSeq: number; consumedIds: Set<string>; consumersById: Map<string, Row[]> }
+type HeadCache = { len: number; maxSeq: number; val: unknown; nextDueAt?: number }
 export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; candDescribed: Row[]; reqNones: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; personWaits: Row[]; personVerdicts: Row[]; describedDecisions: Row[]; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; consState?: ConsState; headCache: Map<string, HeadCache> }
 const GIVEN = new Set([PERSON, OWNER, OPERATOR]), GRADERS = new Set([DESCRIBED, PERSON]), CROSSES = new Set([PERSON, DETECTOR]), BOOKKEEPING = new Set([SELECTION, HOP, FAILURE]), NOT_THE_REQUEST = new Set([401, 403, 408, 429])
 const META_KEYS = new Set(["shape", "id", "seq", "t", "writer", "role", "input_refs", "r", "user_id", "vessel_id", "reason", "note", "comment", "meta", "call_id", "selection_ref", "root", "pool_refs"])
@@ -77,7 +77,7 @@ const ingestRow = (s: LiveIndex, r: Row): void => {
       else if (r.phase === "ended") { s.endedHops.set(cid, r); s.selsWithEndedHop.add(sid); if (typeof r.template_ref === "string") { const list = s.childTemplates.get(sid); if (list === undefined) s.childTemplates.set(sid, [r.template_ref]); else if (!list.includes(r.template_ref)) list.push(r.template_ref) }; if (typeof r.output === "object" && r.output !== null && (r.output as { shape?: unknown }).shape === GAP_OBSERVATION) s.endedGapObsHops.push(r) }
     }
   }
-  if (r.role === PERSON && r.shape !== OUTCOME && (r.r === 0 || r.r === 1) && hasInputRefs(r)) s.personVerdicts.push(r)
+  if ((r.role === PERSON || (r.role === DETECTOR && r.shape !== GAP && r.shape !== GAP_OBSERVATION)) && r.shape !== OUTCOME && (r.r === 0 || r.r === 1) && hasInputRefs(r)) s.personVerdicts.push(r)
   if (r.role === DESCRIBED && typeof r.wanted === "boolean") s.describedDecisions.push(r)
 }
 export const liveOf = (all: Row[]): LiveIndex => {
@@ -318,10 +318,10 @@ const landGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
     const r = Number(v.r); if (!(r === 0 || r === 1)) continue
     const art = refsOfRow(v).map((id) => byId.get(id)).find((x) => x !== undefined && x.role === WALK && !BOOKKEEPING.has(x.shape) && typeof x.selection_ref === "string"), made = art === undefined ? undefined : sels.get(String(art.selection_ref))
     if (made === undefined || String(made.arm) !== TREATED || (r === 1 && art!.truncated === true) || !sharedKeysMatch(v, art!)) continue
-    const weights = creditWeights(idx, made.id, t, { by: PERSON, r }, isGraderRow), key = `land|${String(art!.tree ?? art!.id)}`, obsKey = observerKeyOf(v), prev = out.get(key)
-    if (prev !== undefined) { const curRel = relOf(obsKey), prevRel = relOf(gradeMeta.get(prev)?.obs); if ((curRel.n >= 2 || prevRel.n >= 2) && curRel.p < prevRel.p - 0.2) continue }
-    const g: Grade = { id: v.id, ok: true, r, judged: made.id, key, cells: new Set(weights.keys()), weights, by: PERSON, deadline: false }
-    gradeMeta.set(g, { obs: obsKey }); out.set(key, g)
+    const weights = creditWeights(idx, made.id, t, { by: String(v.role), r }, isGraderRow), key = `land|${String(art!.tree ?? art!.id)}`, obsKey = v.role === PERSON ? observerKeyOf(v) : undefined, prev = out.get(key)
+    if (prev !== undefined) { const curRel = v.role === DETECTOR ? { p: 1, n: 100 } : relOf(obsKey), prevRel = prev.by === DETECTOR ? { p: 1, n: 100 } : relOf(gradeMeta.get(prev)?.obs); if ((curRel.n >= 2 || prevRel.n >= 2) && curRel.p < prevRel.p - 0.2) continue }
+    const g: Grade = { id: v.id, ok: true, r, judged: made.id, key, cells: new Set(weights.keys()), weights, by: String(v.role), deadline: false }
+    if (obsKey !== undefined) gradeMeta.set(g, { obs: obsKey }); out.set(key, g)
   }
   return [...out.values()]
 }
@@ -342,18 +342,18 @@ const consumptionAt = (all: Row[], lv: LiveIndex, index: Index, asOf: number, at
   const isHead = asOf >= lv.maxSeq && atSeq >= lv.maxSeq && lv.inSeqOrder
   if (isHead && lv.consState !== undefined && lv.consState.len <= all.length) {
     const st = lv.consState, touched = new Set<string>(); let reset = false
-    for (let i = st.len; i < all.length; i++) { const r = all[i]!; if (((r.shape === SHAPE_SCHEMA || r.shape === INFRA_WINDOW) && r.role === OWNER) || (r.shape === FAILURE && r.role === WALK && r.kind !== "skip")) { reset = true; break }; if (r.shape === SELECTION) touched.add(r.id); else if (typeof r.selection_ref === "string" && (r.role === DESCRIBED || r.role === WALK)) touched.add(r.selection_ref) }
+    for (let i = st.len; i < all.length; i++) { const r = all[i]!; if (((r.shape === SHAPE_SCHEMA || r.shape === INFRA_WINDOW) && r.role === OWNER) || (r.shape === FAILURE && r.role === WALK && r.kind !== "skip" && (index.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= st.maxSeq)) { reset = true; break }; if (r.shape === SELECTION) touched.add(r.id); else if (typeof r.selection_ref === "string" && (r.role === DESCRIBED || r.role === WALK)) touched.add(r.selection_ref) }
     if (!reset) {
       const consumed = consumedOf(index), { sels, failed } = index
       for (const sid of touched) { const s = sels.get(sid); if (s === undefined || failed.has(sid)) continue; const tr = String(s.arm) === TREATED; for (const id of consumed(s)) { st.consumedIds.add(id); if (tr) { const l = st.consumersById.get(id); if (l === undefined) st.consumersById.set(id, [s]); else if (!l.includes(s)) l.push(s) } } }
-      st.len = all.length; return st
+      st.len = all.length; st.maxSeq = lv.maxSeq; return st
     }
   }
   const extras = indexExtras.get(index), hit = extras?.consAt.get(asOf); if (hit !== undefined) return hit
   const consumed = consumedOf(index), { sels, failed } = index, consumedIds = new Set<string>(), consumersById = new Map<string, Row[]>()
   const selList = lv.inSeqOrder && sels === lv.sels ? (lv.byShape.get(SELECTION) ?? []) : [...sels.values()].sort((a, b) => a.seq - b.seq)
   for (const s of selList) { if (s.seq > asOf || failed.has(s.id)) continue; const tr = String(s.arm) === TREATED; for (const id of consumed(s)) { consumedIds.add(id); if (tr) pushTo(consumersById, id, s) } }
-  const v = { len: all.length, consumedIds, consumersById }; if (isHead) lv.consState = v; extras?.consAt.set(asOf, v); return v
+  const v = { len: all.length, maxSeq: lv.maxSeq, consumedIds, consumersById }; if (isHead) lv.consState = v; extras?.consAt.set(asOf, v); return v
 }
 const unconsumedSupersededOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const t = travelAt(all, atSeq); if (t?.w_check === undefined || t.w_check === 0) return []
@@ -405,19 +405,19 @@ const contextUseGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
 }
 let refolds: Refold[] = []
 export const drainRefolds = (): Refold[] => { const out = refolds; refolds = []; return out }, noteRefold = (r: Refold): void => { refolds.push(r) }
-const memo = <T>(f: (all: Row[], asOf: number, atSeq: number) => T, dirty?: (r: Row, lv: LiveIndex) => boolean) => {
+const memo = <T>(f: (all: Row[], asOf: number, atSeq: number) => T, dirty?: (r: Row, lv: LiveIndex, maxSeq: number) => boolean) => {
   const byList = new WeakMap<Row[], { n: number; at: Map<string, T> }>()
   return (all: Row[], asOf: number, atSeq: number): T => {
     const lv = liveOf(all), isHead = dirty !== undefined && asOf >= lv.maxSeq && atSeq >= lv.maxSeq && lv.inSeqOrder
     if (isHead) {
       const hc = lv.headCache.get(f.name)
       if (hc !== undefined && hc.len <= all.length) {
-        let changed = false; for (let i = hc.len; i < all.length; i++) if (dirty(all[i]!, lv)) { changed = true; break }
-        if (!changed && (hc.nextDueAt === undefined || (lv.rowMs.at(-1) ?? -Infinity) < hc.nextDueAt)) { hc.len = all.length; return hc.val as T }
+        let changed = false; for (let i = hc.len; i < all.length; i++) if (dirty(all[i]!, lv, hc.maxSeq)) { changed = true; break }
+        if (!changed && (hc.nextDueAt === undefined || (lv.rowMs.at(-1) ?? -Infinity) < hc.nextDueAt)) { hc.len = all.length; hc.maxSeq = lv.maxSeq; return hc.val as T }
       }
       const t0 = performance.now(), v = f(all, asOf, atSeq); refolds.push({ fold: f.name, rows: all.length, ms: Math.round(performance.now() - t0) })
       let nextDueAt: number | undefined; if (f.name === "gradesOf") { const now = lv.rowMs.at(-1) ?? NaN; for (const r of lv.byRole.get(DESCRIBED) ?? []) if (isDeadline(r) && Number(r.at) >= now && (nextDueAt === undefined || Number(r.at) < nextDueAt)) nextDueAt = Number(r.at) }
-      lv.headCache.set(f.name, { len: all.length, val: v, nextDueAt }); return v
+      lv.headCache.set(f.name, { len: all.length, maxSeq: lv.maxSeq, val: v, nextDueAt }); return v
     }
     let c = byList.get(all); if (c === undefined || c.n !== all.length) { c = { n: all.length, at: new Map() }; byList.set(all, c) }
     const k = `${asOf}|${atSeq}`, hit = c.at.get(k); if (hit !== undefined) return hit
@@ -426,13 +426,14 @@ const memo = <T>(f: (all: Row[], asOf: number, atSeq: number) => T, dirty?: (r: 
   }
 }
 const isCfg = (r: Row) => r.role === OWNER && (r.shape === CREDITS || r.shape === INFRA_WINDOW || r.shape === SHAPE_SCHEMA || r.shape === HOLD_FACT)
-export const grades = memo(gradesOf, (r) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || isDeadline(r) || (r.shape === FAILURE && r.role === WALK))
+const dirtyFail = (r: Row, lv: LiveIndex, maxSeq: number) => (lv.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= maxSeq || (lv.made.get(String(r.selection_ref))?.length ?? 0) > 0 || (lv.walkOutputs.get(String(r.selection_ref))?.length ?? 0) > 0
+export const grades = memo(gradesOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || isDeadline(r) || (r.shape === FAILURE && r.role === WALK && (r.waits_for === "person" || (lv.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= maxSeq)))
 export const moveFailures = memo(moveFailuresOf, (r, lv) => isCfg(r) || r.shape === FAILURE || r.shape === GAP || (r.role === DESCRIBED && (typeof r.wanted === "boolean" || (r.shape === "request" && typeof r.none === "string" && r.none !== ""))) || (r.shape === SELECTION && typeof r.root === "string" && lv.failedRootActs.has(`${r.root}\0${r.writer}\0${String(r.a ?? "")}`)))
 export const landGrades = memo(landGradesOf, (r) => isCfg(r) || r.role === PERSON || r.role === DETECTOR || r.shape === FAILURE || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
-export const contextUseGrades = memo(contextUseGradesOf)
+export const contextUseGrades = memo(contextUseGradesOf, (r) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || isDeadline(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.role === DESCRIBED && Array.isArray(r.uses) && r.uses.length > 0) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 export const gapObservations = memo(gapObservationsOf, (r) => isCfg(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === FAILURE || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
-export const unconsumedSuperseded = memo(unconsumedSupersededOf, (r, lv) => isCfg(r) || r.shape === FAILURE || r.role === DESCRIBED || (r.role === WALK && r.shape !== HOP && r.shape !== SELECTION) || (r.shape === HOP && r.bound !== undefined) || (r.shape === SELECTION && ((lv.ownRefs.get(r.id)?.length ?? 0) > 0 || typeof r.from === "string" || r.frontier !== undefined || String(r.a ?? "").startsWith("run/"))))
-export const consumedUse = memo(consumedUseOf, (r, lv) => isCfg(r) || r.shape === FAILURE || r.role === DESCRIBED || (r.role === WALK && r.shape !== HOP && r.shape !== SELECTION) || (r.shape === HOP && r.bound !== undefined) || (r.shape === SELECTION && ((lv.ownRefs.get(r.id)?.length ?? 0) > 0 || typeof r.from === "string" || r.frontier !== undefined || String(r.a ?? "").startsWith("run/"))))
+export const unconsumedSuperseded = memo(unconsumedSupersededOf, (r, lv, maxSeq) => isCfg(r) || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)) || r.role === DESCRIBED || (r.role === WALK && r.shape !== HOP && r.shape !== SELECTION) || (r.shape === HOP && r.bound !== undefined) || (r.shape === SELECTION && ((lv.ownRefs.get(r.id)?.length ?? 0) > 0 || typeof r.from === "string" || r.frontier !== undefined || String(r.a ?? "").startsWith("run/"))))
+export const consumedUse = memo(consumedUseOf, (r, lv, maxSeq) => isCfg(r) || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)) || r.role === DESCRIBED || (r.role === WALK && r.shape !== HOP && r.shape !== SELECTION) || (r.shape === HOP && r.bound !== undefined) || (r.shape === SELECTION && ((lv.ownRefs.get(r.id)?.length ?? 0) > 0 || typeof r.from === "string" || r.frontier !== undefined || String(r.a ?? "").startsWith("run/"))))
 export const observerStats = memo(observerStatsOf, (r) => isCfg(r) || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1)) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 export const standing = (all: Row[], asOf: number, atSeq: number): Grade[] => latestOf(grades(all, asOf, atSeq))
 export const fresh = { grades: gradesOf, moveFailures: moveFailuresOf, gapObservations: gapObservationsOf, landGrades: landGradesOf }
@@ -441,7 +442,7 @@ const latestGradesOf = (all: Row[], asOf: number, atSeq: number, t: Travel | und
   const scale = (k: Grade, w: number): Grade => { const g = { ...k, weights: new Map([...k.weights].map(([c, v]) => [c, v * w])) }; const m = gradeMeta.get(k); if (m !== undefined) gradeMeta.set(g, m); return g }
   const by = (k: Grade, w: "w_person" | "w_lapse" | "w_close") => { const m = w === "w_person" ? obsMult(k) : 1; return t === undefined ? (m === 1 ? k : scale(k, m)) : scale(k, t[w] * m) }
   const originated = standing(all, asOf, atSeq).flatMap((k) => k.deadline && k.r === 0 ? [by(k, "w_lapse")] : k.by === PERSON ? [by(k, "w_person")] : [])
-  const landed = landGrades(all, asOf, atSeq).map((k) => by(k, "w_person")), scaledObs = gapObservations(all, asOf, atSeq).flatMap((k) => k.by === DETECTOR ? (k.ok ? [by(k, "w_close")] : []) : [k])
+  const landed = landGrades(all, asOf, atSeq).map((k) => by(k, k.by === DETECTOR ? "w_close" : "w_person")), scaledObs = gapObservations(all, asOf, atSeq).flatMap((k) => k.by === DETECTOR ? (k.ok ? [by(k, "w_close")] : []) : [k])
   return [...new Map([...originated, ...moveFailures(all, asOf, atSeq), ...scaledObs, ...landed, ...unconsumedSuperseded(all, asOf, atSeq), ...consumedUse(all, asOf, atSeq)].map((k) => [k.key, k])).values()]
 }
 const reachOf = (all: Row[]) => { const x = (outcomeSchemaOf(all)?.schema as Record<string, unknown> | undefined)?.["x-reach"] as Record<string, unknown> | undefined; return typeof x?.from === "string" && typeof x?.field === "string" ? { from: x.from, field: x.field } : undefined }
@@ -463,13 +464,13 @@ export const computeStability = (all: Row[], nowMs = Date.now()): Row | undefine
   let cells_new = 0, templates_new = 0
   if (lv.inSeqOrder) { for (const ms of lv.earliestCellMs.values()) if (inMs(ms)) cells_new++; for (const ms of lv.tplMs) if (inMs(ms)) templates_new++ }
   else { const earliestCell = new Map<string, string>(); for (const s of [...sels.values()].sort((a, b) => a.seq - b.seq)) if (typeof s.cell === "string" && s.cell !== "" && !earliestCell.has(s.cell)) earliestCell.set(s.cell, String(s.t ?? "")); for (const t of earliestCell.values()) if (inWindow(t)) cells_new++; for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) if ((r.role === DESCRIBED || r.role === WALK) && inWindow(r.t)) templates_new++ }
-  const reachedSet = new Set<string>()
+  let cells_reached = 0
   for (const k of [...standing(all, head, head).filter((x) => x.by === PERSON && x.ok && x.r === 1), ...landGrades(all, head, head).filter((x) => x.ok && x.r === 1), ...gapObservations(all, head, head).filter((k) => k.by === DETECTOR && k.ok && k.r === 1)]) {
     const srcRow = byId.get(k.originId ?? k.id); if (!srcRow || !inMs(lv.msById.get(srcRow.id) ?? NaN)) continue
     const judgedCell = (sels.get(k.judged) ?? sels.get(String(byId.get(k.judged)?.selection_ref ?? "")))?.cell, originCell = k.originId !== undefined ? sels.get(String(srcRow.selection_ref ?? ""))?.cell : undefined
-    for (const [cell, g] of k.weights) if (g > 0 && cell !== judgedCell && cell !== originCell) reachedSet.add(cell)
+    for (const [cell, g] of k.weights) if (g > 0 && cell !== judgedCell && cell !== originCell) cells_reached++
   }
-  const cells_reached = reachedSet.size, windowEndT = new Date(nowMs).toISOString()
+  const windowEndT = new Date(nowMs).toISOString()
   return { shape: STABILITY, id: `${STABILITY}:${head}`, writer: "records", role: "records", seq: head, t: windowEndT, input_refs: [], window_end_seq: head, window_end_t: windowEndT, cells_new, templates_new, cells_reached, mixing: cells_reached / windowS, growth: (cells_new + templates_new) / windowS, keeps_up: cells_reached >= (cells_new + templates_new) }
 }
 const allTemplateOwnStatsOf = (all: Row[], asOf: number, atSeq: number): Map<string, { n: number; alpha: number; beta: number; rate: number }> => {

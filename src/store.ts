@@ -263,14 +263,14 @@ const rhythmTemplates = (): Set<string> => {
   return new Set([...latest.values()].filter((r) => r.retired !== true).map((r) => String(r.template)))
 }
 const SHARED_UNTIL_DECLARED = new Set([CHANNEL, SHAPE_SCHEMA, REQUIRES, REPOSITORY, RHYTHM])
-let sharedCache: { w: string; len: number; rows: Row[] } | undefined
+let sharedCache: { w: string; len: number; rows: Row[]; done: Set<string> } | undefined
 const shared = (w: string): Row[] => {
   const lv = liveOf(rows)
   if (sharedCache !== undefined && sharedCache.w === w && sharedCache.len <= rows.length) {
     let dirty = false
     for (let i = sharedCache.len; i < rows.length; i++) {
-      const r = rows[i]!
-      if (r.role === OWNER || r.role === PERSON || r.role === DETECTOR || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === OUTCOME || r.shape === FAILURE || (r.shape === HOP && r.phase === "ended")) { dirty = true; break }
+      const r = rows[i]!, hs = r.shape === HOP && r.phase === "ended" ? lv.sels.get(String(r.selection_ref)) : undefined
+      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === SELECTION && String(r.a ?? "").startsWith("run/")) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
     }
     if (!dirty) { sharedCache.len = rows.length; return sharedCache.rows }
   }
@@ -281,7 +281,7 @@ const shared = (w: string): Row[] => {
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
   for (const r of [...(lv.byShape.get(SHAPE_SCHEMA) ?? []), ...(lv.byShape.get(SHAPE_DESCRIPTION) ?? [])]) if (r.role === DESCRIBED && isEarnedDescriptor(r, verified.done, verified.byId)) out.push(r)
   for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r)
-  out.sort((a, b) => a.seq - b.seq); sharedCache = { w, len: rows.length, rows: out }; return out
+  out.sort((a, b) => a.seq - b.seq); sharedCache = { w, len: rows.length, rows: out, done: verified.done }; return out
 }
 export const episode = (w: string): Row[] => { const lv = liveOf(rows), [root] = openRoots(w), st = computeStability(rows), keep = new Set([...(root ? rootRows(w, [root])[0]! : []), ...shared(w)].map((r) => r.id)), out = lv.byId.size < rows.length ? rows.filter((r) => keep.has(r.id)) : [...keep].map((id) => lv.byId.get(id)!).filter(Boolean).sort((a, b) => a.seq - b.seq); return st === undefined ? out : [...out, st] }
 export const episodes = (w: string, beside = false): { shared: Row[]; roots: Array<{ root: Row; rows: Row[]; awaits: boolean; dues: number[] }> } => {
