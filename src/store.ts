@@ -238,11 +238,12 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
     return false
   }
 }
-const admittedEarnedTemplates = (_w: string, allSels: Set<string>, ok: (t: Row) => boolean, scheduled: Set<string>): { admitted: Set<string>; freshCount: number } => {
-  const lv = liveOf(rows), sigKeyOf = (r: Row): string => r.sig === undefined ? `id:${r.id}` : JSON.stringify({ in: (r.sig as { in: unknown }).in, out: (r.sig as { out: unknown }).out, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") })
+const sigKeyCache = new WeakMap<Row, string>()
+const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: Set<string>): { admitted: Set<string>; freshCount: number } => {
+  const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const s = r.sig === undefined ? `id:${r.id}` : JSON.stringify({ in: (r.sig as { in: unknown }).in, out: (r.sig as { out: unknown }).out, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
   const statsByTpl = allTemplateOwnStats(rows, seq, seq), hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY)
   const keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
-  const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && allSels.has(String(r.selection_ref)) && !scheduled.has(r.id) && ok(r) && isCleanEarnedTemplate(r))
+  const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
   const provenByKey = new Map<string, { row: Row; rate: number }>(), legacyIds: string[] = [], freshCands: Array<{ row: Row; sigKey: string }> = []
   for (const r of clean) {
     const stats = statsByTpl.get(r.id) ?? { n: 0, alpha: 1, beta: 1, rate: 0.5 }
@@ -270,12 +271,12 @@ const shared = (w: string): Row[] => {
     let dirty = false
     for (let i = sharedCache.len; i < rows.length; i++) {
       const r = rows[i]!, hs = r.shape === HOP && r.phase === "ended" ? lv.sels.get(String(r.selection_ref)) : undefined
-      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === SELECTION && String(r.a ?? "").startsWith("run/")) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
+      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
     }
     if (!dirty) { sharedCache.len = rows.length; return sharedCache.rows }
   }
-  const allSels = new Set((lv.byShape.get(SELECTION) ?? []).filter((r) => r.writer === w).map((r) => r.id)), verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates()
-  const { admitted } = admittedEarnedTemplates(w, allSels, earned(w, verified), scheduled), declared = askShapes()
+  const verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates()
+  const { admitted } = admittedEarnedTemplates(w, earned(w, verified), scheduled), declared = askShapes()
   const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape))
   const out: Row[] = []
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
