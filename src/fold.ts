@@ -457,9 +457,11 @@ export const tally = (all: Row[], asOf: number, atSeq: number): Tally => {
   }
   return t
 }
+let stabCache: { firstId: string; len: number; sec: number; val: Row | undefined } | undefined
 export const computeStability = (all: Row[], nowMs = Date.now()): Row | undefined => {
-  const lv = liveOf(all), rule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === STABILITY).sort((a, b) => a.seq - b.seq).at(-1), windowS = typeof rule?.window_s === "number" && Number.isFinite(rule.window_s) && rule.window_s > 0 ? rule.window_s : undefined
-  if (windowS === undefined) return undefined
+  const lv = liveOf(all), sec = Math.floor(nowMs / 1000); if (stabCache !== undefined && stabCache.firstId === lv.firstId && stabCache.len === all.length && stabCache.sec === sec) return stabCache.val
+  const rule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === STABILITY).sort((a, b) => a.seq - b.seq).at(-1), windowS = typeof rule?.window_s === "number" && Number.isFinite(rule.window_s) && rule.window_s > 0 ? rule.window_s : undefined
+  if (windowS === undefined) { stabCache = { firstId: lv.firstId, len: all.length, sec, val: undefined }; return undefined }
   const head = lv.maxSeq === -Infinity ? 0 : lv.maxSeq, { byId, sels } = lv, windowStart = nowMs - windowS * 1000
   const inMs = (ms: number) => Number.isFinite(ms) && ms > windowStart && ms <= nowMs, inWindow = (t: unknown) => inMs(Date.parse(String(t ?? "")))
   let cells_new = 0, templates_new = 0
@@ -471,8 +473,8 @@ export const computeStability = (all: Row[], nowMs = Date.now()): Row | undefine
     const judgedCell = (sels.get(k.judged) ?? sels.get(String(byId.get(k.judged)?.selection_ref ?? "")))?.cell, originCell = k.originId !== undefined ? sels.get(String(srcRow.selection_ref ?? ""))?.cell : undefined
     for (const [cell, g] of k.weights) if (g > 0 && cell !== judgedCell && cell !== originCell) cells_reached++
   }
-  const windowEndT = new Date(nowMs).toISOString()
-  return { shape: STABILITY, id: `${STABILITY}:${head}`, writer: "records", role: "records", seq: head, t: windowEndT, input_refs: [], window_end_seq: head, window_end_t: windowEndT, cells_new, templates_new, cells_reached, mixing: cells_reached / windowS, growth: (cells_new + templates_new) / windowS, keeps_up: cells_reached >= (cells_new + templates_new) }
+  const windowEndT = new Date(nowMs).toISOString(), res: Row = { shape: STABILITY, id: `${STABILITY}:${head}`, writer: "records", role: "records", seq: head, t: windowEndT, input_refs: [], window_end_seq: head, window_end_t: windowEndT, cells_new, templates_new, cells_reached, mixing: cells_reached / windowS, growth: (cells_new + templates_new) / windowS, keeps_up: cells_reached >= (cells_new + templates_new) }
+  stabCache = { firstId: lv.firstId, len: all.length, sec, val: res }; return res
 }
 const allTemplateOwnStatsOf = (all: Row[], asOf: number, atSeq: number): Map<string, { n: number; alpha: number; beta: number; rate: number }> => {
   const ci = cellIdxOf(all, asOf, atSeq, travelAt(all, atSeq)); if (ci.tplStats !== undefined) return ci.tplStats
