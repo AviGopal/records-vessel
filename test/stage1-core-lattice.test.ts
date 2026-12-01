@@ -143,4 +143,46 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
     expect(inc2[1]!.psi).toEqual(cold2[1]!.psi)
     expect(inc2[0]!.psi?.z_done).toBeCloseTo(0.9, 6)
   })
+
+  test("[MUST-FAIL] serveRead episode after_seq returns delta rows and preserves full-read shape when omitted", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const dir = mkdtempSync(join(tmpdir(), "records-delta-"))
+    const prevEnv = { ...process.env }
+    Object.assign(process.env, {
+      RECORDS_DATA_DIR: dir,
+      RECORDS_VESSEL_ID: process.env.RECORDS_VESSEL_ID ?? "records-test",
+      RECORDS_PORT: process.env.RECORDS_PORT ?? "1",
+      DISCOVERY_URL: process.env.DISCOVERY_URL ?? "http://discovery.test",
+      RECORDS_ENDPOINT: process.env.RECORDS_ENDPOINT ?? "http://records.test",
+      IDENTITY_VESSEL_URL: process.env.IDENTITY_VESSEL_URL ?? "http://identity.test",
+      METABOB_API_KEY: process.env.METABOB_API_KEY ?? "k-test",
+    })
+    try {
+      const store = await import(`../src/store.ts?delta=${Date.now()}`)
+      const ask = store.write({ shape: "z_ask" }, "u1", "person").body as Row
+      const full = store.serveRead({ episode: "walk-vessel", roots: "all" }) as { at_seq?: number; roots: Array<{ root: Row; rows: Row[]; delta?: boolean }> }
+      expect(full.at_seq).toBeUndefined()
+      expect(full.roots.some((x) => x.root.id === ask.id && x.delta === undefined)).toBe(true)
+
+      const first = store.serveRead({ episode: "walk-vessel", roots: "all", after_seq: 0 }) as { at_seq: number; roots: Array<{ root: Row; rows: Row[]; delta?: boolean }> }
+      expect(first.at_seq).toBe(ask.seq)
+      expect(first.roots.find((x) => x.root.id === ask.id)?.delta).toBe(false)
+      expect(first.roots.find((x) => x.root.id === ask.id)?.rows.length).toBe(1)
+
+      const note = store.write({ shape: "selection", arm: "treated", root: ask.id, a: "call/z_a", cell: "call/z_a|x", pool_refs: [ask.id] }, "walk-vessel", "walk").body as Row
+      const delta = store.serveRead({ episode: "walk-vessel", roots: "all", after_seq: first.at_seq }) as { at_seq: number; roots: Array<{ root: Row; rows: Row[]; delta?: boolean }> }
+      expect(delta.at_seq).toBe(note.seq)
+      const dRoot = delta.roots.find((x) => x.root.id === ask.id)!
+      expect(dRoot.delta).toBe(true)
+      expect(dRoot.rows.map((r) => r.id)).toEqual([note.id])
+    } finally {
+      for (const k of ["RECORDS_DATA_DIR", "RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "IDENTITY_URL", "METABOB_API_KEY"]) {
+        if (prevEnv[k] === undefined) delete process.env[k]
+        else process.env[k] = prevEnv[k]
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

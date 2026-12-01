@@ -431,7 +431,8 @@ export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes
   if (q.episode !== undefined && Array.isArray(q.calls)) return walkCalls(q.episode, q.calls)
   if (q.episode !== undefined) {
     if (q.roots !== "all") return projected(withStanding(episode(q.episode)))
-    const all = episodes(q.episode, q.arm === "beside"), thin = omitting(q.omit, q.episode)
+    const all = episodes(q.episode, q.arm === "beside"), thin = omitting(q.omit, q.episode), after = typeof q.after_seq === "number" ? q.after_seq : undefined
+    if (after !== undefined) return { at_seq: lastSeq(), shared: thin(projected(withStanding(all.shared))), roots: all.roots.map((x) => ({ ...x, delta: after > 0, rows: thin(projected(withStanding(after > 0 ? x.rows.filter((r) => r.seq > after) : x.rows))) })) }
     return { shared: thin(projected(withStanding(all.shared))), roots: all.roots.map((x) => ({ ...x, rows: thin(projected(withStanding(x.rows))) })) }
   }
   if (q.shape === PERSON_WAIT) { const w = openPersonWaits(rows); return q.limit === undefined ? w : w.slice(-q.limit) }
