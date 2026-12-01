@@ -77,38 +77,38 @@ const holdFacts = (): Fact[] => {
   return [...latest.values()].filter((r) => r.retired !== true && typeof r.fact === "object" && r.fact !== null && !Array.isArray(r.fact)).map((r) => ({ id: r.id, prefix: String(r.reason_prefix), fact: r.fact as Record<string, unknown> }))
 }
 const factRowOf = (r: Row, facts: Fact[]): Fact | undefined => { const h = holdOf(r); return h.hold ? facts.find((f) => h.reason.startsWith(f.prefix)) : undefined }
+const verifiedClosureMemo = new WeakMap<ReturnType<typeof gapObservations>, { gl: number; val: { ids: Set<string>; closedAt: Map<string, number> } }>()
 const verifiedClosureIds = (all: Row[], atSeq: number): { ids: Set<string>; closedAt: Map<string, number> } => {
-  const obs = gapObservations(all, atSeq, atSeq).filter((g) => g.by === DETECTOR), byId = liveOf(all).byId
-  const failedEpKeys = new Set(obs.filter((g) => g.ok && g.r === 0).map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
-  const winObs = obs.filter((g) => g.ok && g.r === 1 && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey)))
-  const winEpSeq = new Map<string, number>(), ids = new Set(winObs.map((g) => g.id)), closedAt = new Map<string, number>()
+  const obsAll = gapObservations(all, atSeq, atSeq), lv = liveOf(all), gl = lv.byShape.get(GAP)?.length ?? 0, hit = verifiedClosureMemo.get(obsAll); if (hit !== undefined && hit.gl === gl) return hit.val
+  const obs = obsAll.filter((g) => g.by === DETECTOR), byId = lv.byId, failedEpKeys = new Set(obs.filter((g) => g.ok && g.r === 0).map((g) => g.episodeGapKey).filter((x): x is string => x !== undefined))
+  const winObs = obs.filter((g) => g.ok && g.r === 1 && (g.episodeGapKey === undefined || !failedEpKeys.has(g.episodeGapKey))), winEpSeq = new Map<string, number>(), ids = new Set(winObs.map((g) => g.id)), closedAt = new Map<string, number>()
   for (const g of winObs) if (g.episodeGapKey !== undefined) { const s = byId.get(g.originId ?? g.id)?.seq ?? 0; winEpSeq.set(g.episodeGapKey, Math.max(winEpSeq.get(g.episodeGapKey) ?? 0, s)) }
-  if (winEpSeq.size > 0) forEachGapEpisode(all, (gapId, open, c, isClosed) => {
-    const obsSeq = winEpSeq.get(`${gapId}|${open[0]}`); if (obsSeq === undefined) return
-    if (isClosed) { for (const id of open) ids.add(id); ids.add(c.id); closedAt.set(c.id, obsSeq) }
-    else if (c.seq <= obsSeq) { ids.add(c.id); closedAt.set(c.id, obsSeq) }
-  })
-  return { ids, closedAt }
+  if (winEpSeq.size > 0) forEachGapEpisode(all, (gapId, open, c, isClosed) => { const obsSeq = winEpSeq.get(`${gapId}|${open[0]}`); if (obsSeq === undefined) return; if (isClosed) { for (const id of open) ids.add(id); ids.add(c.id); closedAt.set(c.id, obsSeq) } else if (c.seq <= obsSeq) { ids.add(c.id); closedAt.set(c.id, obsSeq) } })
+  const val = { ids, closedAt }; verifiedClosureMemo.set(obsAll, { gl, val }); return val
 }
+let openGapsCache: { firstId: string; len: number; val: Row[] } | undefined
 const openGaps = (from: Row[]): Row[] => {
-  const lv = liveOf(from), latest = new Map<string, Row>(), facts = holdFacts(), latestRepos = new Map<string, Row>()
+  const lv = liveOf(from)
+  if (from === rows && openGapsCache !== undefined && openGapsCache.firstId === lv.firstId && openGapsCache.len <= rows.length) {
+    let dirty = false
+    for (let i = openGapsCache.len; i < rows.length; i++) { const r = rows[i]!; if (r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === FAILURE || r.shape === ACTIVITY_TEMPLATE || (r.role === OWNER && (r.shape === HOLD_FACT || r.shape === REPOSITORY || r.shape === CREDITS)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === SELECTION && [r.root, r.pool_refs, r.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) { dirty = true; break } }
+    if (!dirty) { openGapsCache.len = rows.length; return openGapsCache.val }
+  }
+  const latest = new Map<string, Row>(), facts = holdFacts(), latestRepos = new Map<string, Row>()
   for (const r of lv.byShape.get(GAP) ?? []) if (r.role === DETECTOR && r.gap_id !== undefined) latest.set(String(r.gap_id), r)
   for (const r of lv.byShape.get(REPOSITORY) ?? []) if (r.role === OWNER && typeof r.repo === "string") latestRepos.set(String(r.repo), r)
   const ownerRepos = new Set([...latestRepos.values()].filter((r) => r.retired !== true && typeof r.branch === "string" && r.branch !== "").map((r) => String(r.repo)))
   const eligible = [...latest.values()].filter((r) => !(holdOf(r).hold && factRowOf(r, facts) === undefined) && r.check_runnable !== false && metaOf(r).check_runnable !== false && r.walkable !== false && !(ownerRepos.size > 0 && typeof r.repo === "string" && r.repo !== "" && r.repo !== "super" && !ownerRepos.has(r.repo)))
   const { ids: okClosures, closedAt } = verifiedClosureIds(from, lv.maxSeq === -Infinity ? 0 : lv.maxSeq)
-  const open = eligible.filter((r) => r.status === "open" && !okClosures.has(r.id)), creditedClosed = eligible.filter((r) => okClosures.has(r.id)); if (creditedClosed.length === 0) return open
-  const byGap = detectorGapsById(from), tpls = lv.byShape.get(ACTIVITY_TEMPLATE) ?? []
-  return [...open, ...creditedClosed.filter((r) => {
-    const sinceSeq = closedAt.get(r.id) ?? r.seq
-    const same = (byGap.get(String(r.gap_id)) ?? []).filter((x) => x.seq <= r.seq).sort((a, b) => a.seq - b.seq)
+  const open = eligible.filter((r) => r.status === "open" && !okClosures.has(r.id)), creditedClosed = eligible.filter((r) => okClosures.has(r.id))
+  const byGap = creditedClosed.length === 0 ? undefined : detectorGapsById(from), tpls = lv.byShape.get(ACTIVITY_TEMPLATE) ?? []
+  const res = creditedClosed.length === 0 ? open : [...open, ...creditedClosed.filter((r) => {
+    const sinceSeq = closedAt.get(r.id) ?? r.seq, same = (byGap!.get(String(r.gap_id)) ?? []).filter((x) => x.seq <= r.seq).sort((a, b) => a.seq - b.seq)
     const prev = same.filter((x) => x.status !== "open" && x.seq < r.seq).at(-1)?.seq ?? 0, epIds = new Set(same.filter((x) => x.seq > prev && x.seq <= r.seq).map((x) => x.id))
-    for (const id of epIds) {
-      for (const s of lv.selsByRoot.get(id) ?? []) if (s.seq > sinceSeq) return false
-      for (const s of lv.selsByPoolOrInput.get(id) ?? []) if (s.seq > sinceSeq) return false
-    }
+    for (const id of epIds) { for (const s of lv.selsByRoot.get(id) ?? []) if (s.seq > sinceSeq) return false; for (const s of lv.selsByPoolOrInput.get(id) ?? []) if (s.seq > sinceSeq) return false }
     return !tpls.some((t) => t.seq > sinceSeq && (lv.sels.get(String(t.selection_ref))?.seq ?? -1) > sinceSeq && [t.input_refs].flat().some((id) => epIds.has(String(id))))
   })]
+  if (from === rows) openGapsCache = { firstId: lv.firstId, len: rows.length, val: res }; return res
 }
 const askShapes = (): Set<string> | undefined => declaredAsks(liveOf(rows).byShape.get(SHAPE_SCHEMA) ?? [])
 const armOf = (w: string): Row[] => (liveOf(rows).byShape.get(ARM) ?? []).filter((r) => r.role === OWNER && String(r.vessel_id) === w).slice(-1)
@@ -266,25 +266,26 @@ const rhythmTemplates = (): Set<string> => {
   return new Set([...latest.values()].filter((r) => r.retired !== true).map((r) => String(r.template)))
 }
 const SHARED_UNTIL_DECLARED = new Set([CHANNEL, SHAPE_SCHEMA, REQUIRES, REPOSITORY, RHYTHM])
-let sharedCache: { w: string; len: number; rows: Row[]; done: Set<string> } | undefined
+let sharedCache: { w: string; firstId: string; len: number; rows: Row[]; done: Set<string>; tplFirstShapes: Set<string>; keepsUp: boolean } | undefined
 const shared = (w: string): Row[] => {
   const lv = liveOf(rows)
-  if (sharedCache !== undefined && sharedCache.w === w && sharedCache.len <= rows.length) {
+  if (sharedCache !== undefined && sharedCache.w === w && sharedCache.firstId === lv.firstId && sharedCache.len <= rows.length) {
     let dirty = false
+    const verdictTouches = (r: Row): boolean => !sharedCache!.keepsUp || (r.r === 0 && [r.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))) || [r.input_refs].flat().some((raw) => { const ref = String(raw), tgt = lv.byId.get(ref), rid = String(lv.sels.get(String(tgt?.selection_ref))?.root ?? tgt?.root ?? ref); return lv.byId.get(rid)?.shape === GAP || (lv.selsByRoot.get(rid) ?? []).some((s) => String(s.a ?? "").startsWith("run/") || (lv.made.get(s.id) ?? []).some((m) => m.shape === SHAPE_SCHEMA || m.shape === SHAPE_DESCRIPTION) || (lv.hopsBySel.get(s.id) ?? []).some((h) => h.phase === "started" && sharedCache!.tplFirstShapes.has(String(h.pointer_type)))) })
     for (let i = sharedCache.len; i < rows.length; i++) {
       const r = rows[i]!, hs = r.shape === HOP && r.phase === "ended" ? lv.sels.get(String(r.selection_ref)) : undefined
-      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
+      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && verdictTouches(r)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
     }
     if (!dirty) { sharedCache.len = rows.length; return sharedCache.rows }
   }
-  const verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates()
-  const { admitted } = admittedEarnedTemplates(w, earned(w, verified), scheduled), declared = askShapes()
-  const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape))
-  const out: Row[] = []
+  const verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates(), { admitted } = admittedEarnedTemplates(w, earned(w, verified), scheduled), declared = askShapes()
+  const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape)), out: Row[] = []
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
   for (const r of [...(lv.byShape.get(SHAPE_SCHEMA) ?? []), ...(lv.byShape.get(SHAPE_DESCRIPTION) ?? [])]) if (r.role === DESCRIBED && isEarnedDescriptor(r, verified.done, verified.byId)) out.push(r)
-  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r)
-  out.sort((a, b) => a.seq - b.seq); sharedCache = { w, len: rows.length, rows: out, done: verified.done }; return out
+  const tplFirstShapes = new Set<string>()
+  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "") tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r) }
+  const hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY), keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
+  out.sort((a, b) => a.seq - b.seq); sharedCache = { w, firstId: lv.firstId, len: rows.length, rows: out, done: verified.done, tplFirstShapes, keepsUp }; return out
 }
 export const episode = (w: string): Row[] => { const lv = liveOf(rows), [root] = openRoots(w), st = computeStability(rows), keep = new Set([...(root ? rootRows(w, [root])[0]! : []), ...shared(w)].map((r) => r.id)), out = lv.byId.size < rows.length ? rows.filter((r) => keep.has(r.id)) : [...keep].map((id) => lv.byId.get(id)!).filter(Boolean).sort((a, b) => a.seq - b.seq); return st === undefined ? out : [...out, st] }
 export const episodes = (w: string, beside = false): { shared: Row[]; roots: Array<{ root: Row; rows: Row[]; awaits: boolean; dues: number[] }> } => {
