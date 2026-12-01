@@ -186,7 +186,7 @@ const isCleanEarnedTemplateRaw = (t: Row): boolean => {
   if (t.retired === true) return false; if (t.sig === undefined) return true
   if (typeof t.sig !== "object" || t.sig === null || Array.isArray(t.sig)) return false
   const sig = t.sig as { in?: unknown; out?: unknown }
-  if (!Array.isArray(sig.in) || !Array.isArray(sig.out) || sig.out.length === 0) return false
+  if (!Array.isArray(sig.in) || sig.in.length === 0 || !Array.isArray(sig.out) || sig.out.length === 0) return false
   if ([...sig.in, ...sig.out].some((s) => typeof s !== "string" || s === "" || HEX_SIG.test(s) || BAD_SIG_PFX.some((p) => s.startsWith(p)))) return false
   if ((sig.out as string[]).some((s) => ROOT_GATE_OUT.has(s))) return false
   const bad = (v: unknown): boolean => {
@@ -213,18 +213,20 @@ const isEarnedDescriptor = (r: Row, done: Set<string>, byId: Map<string, Row>): 
   for (const g of contextUseGrades(rows, seq, seq)) if (g.cells.has(exactCell)) { n++; wins += g.r; losses += 1 - g.r }
   return !isRetiredByNegativeLift({ n, alpha: 1 + wins, beta: 1 + losses })
 }
+let calledMemo: { firstId: string; map: Map<string, { n: number; out: string[] }> } | undefined
 const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> }): (t: Row) => boolean => {
   const lv = liveOf(rows), { done, episodeKey, byId } = verified, keyOf = (id: string): string => episodeKey.get(id) ?? id
-  const byRoot = new Map<string, Set<string>>()
+  if (calledMemo === undefined || calledMemo.firstId !== lv.firstId) calledMemo = { firstId: lv.firstId, map: new Map() }
+  const byRoot = new Map<string, Set<string>>(), cm = calledMemo.map
   const addSel = (k: string, s: Row) => { if (s.writer !== w) return; const g = keyOf(k), set = byRoot.get(g); if (set) set.add(s.id); else byRoot.set(g, new Set([s.id])) }
   for (const k of done) { for (const s of lv.selsByRoot.get(k) ?? []) addSel(k, s); for (const s of lv.selsByPoolOrInput.get(k) ?? []) addSel(k, s) }
-  const calledInCache = new Map<string, string[]>()
   const calledIn = (root: string): string[] => {
-    const hit = calledInCache.get(root); if (hit !== undefined) return hit
-    const held = byRoot.get(root); if (held === undefined) { calledInCache.set(root, []); return [] }
+    const held = byRoot.get(root); if (held === undefined) return []
+    let ec = 0; for (const sid of held) ec += lv.endedCallsBySel.get(sid)?.length ?? 0
+    const ck = `${w}\0${root}`, hit = cm.get(ck); if (hit !== undefined && hit.n === ec) return hit.out
     const entries: Array<{ seq: number; shape: string }> = []
     for (const sid of held) for (const e of lv.endedCallsBySel.get(sid) ?? []) if (e.writer === w) entries.push({ seq: e.seq, shape: lv.startedHopType.get(`${w}\0${e.call_id}`) ?? "" })
-    entries.sort((a, b) => a.seq - b.seq); const out = entries.map((e) => e.shape); calledInCache.set(root, out); return out
+    entries.sort((a, b) => a.seq - b.seq); const out = entries.map((e) => e.shape); cm.set(ck, { n: ec, out }); return out
   }
   const replays = (calls: string[], ran: string[]): boolean => { let i = 0; for (const shape of ran) if (i < calls.length && shape === calls[i]) i++; return calls.length > 0 && i === calls.length }
   const offerRule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === ACTIVITY_TEMPLATE).sort((a, b) => a.seq - b.seq).at(-1)

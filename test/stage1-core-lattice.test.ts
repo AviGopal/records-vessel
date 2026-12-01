@@ -216,5 +216,8 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
     const st3 = computeStability(rows, now)
     expect(st3?.cells_reached).toBe(3)
     expect(st3?.keeps_up).toBe(true)
+
+    const { isCleanEarnedTemplate } = await import("../src/store")
+    expect(isCleanEarnedTemplate({ shape: "activity_template", id: "t-vacuous", seq: 99, t: "", writer: "d", role: "described", input_refs: [], sig: { in: [], out: ["z_out"] }, calls: [{ shape: "z_op", pointer: {} }] })).toBe(false)
   })
 })
