@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+import { describe, expect, test } from "bun:test"
+import { consumedUse, foldFrom, landGrades, liveOf, reached, unconsumedSuperseded, verifySelections, indexOf } from "../src/fold"
+import type { Row } from "../src/store"
+
+let seq = 0
+const mk = (shape: string, role: string, extra: Record<string, unknown> = {}): Row =>
+  ({ shape, role, writer: role, id: `${shape}-${++seq}`, seq, t: new Date(1_700_000_000_000 + seq * 1000).toISOString(), input_refs: [], ...extra }) as Row
+
+describe("Stage 1 core lattice invariants in records-vessel", () => {
+  test("[MUST-FAIL] @vessel backoff and spread contamination guard (SUBSTRATE_AS_MDP §4.2)", () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.9, depth: 8 })]
+    const ask = mk("z_ask", "person", { payload: "p" }); rows.push(ask)
+    // spoke-good: 6 wins via detector verdict on its output
+    for (let i = 0; i < 6; i++) {
+      const s = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_op@spoke-good", cell: "call/z_op@spoke-good|asker:person" })
+      const out = mk("z_res", "walk", { selection_ref: s.id, call_id: `cg-${i}`, ok: true, tree: `tg-${i}`, input_refs: [ask.id] })
+      const v = mk("z_verdict", "person", { r: 1, tree: `tg-${i}`, input_refs: [ask.id, out.id] })
+      rows.push(s, out, v)
+    }
+    // spoke-noisy: 6 losses via request-blamed failures
+    for (let i = 0; i < 6; i++) {
+      const s = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_op@spoke-noisy", cell: "call/z_op@spoke-noisy|asker:person" })
+      const f = mk("failure", "walk", { selection_ref: s.id, status: 422, blames: "request" })
+      rows.push(s, f)
+    }
+    // Same vessel new context inherits from @vessel level
+    const [sameVessel] = foldFrom(rows, ["call/z_op@spoke-good|asker:person,z_ctx"], 1e9, 1e9)
+    expect(sameVessel!.from).toBe("vessel")
+    expect(sameVessel!.alpha).toBeGreaterThan(5)
+    // Brand-new replica spoke-backup sees spread = 1.0 > 0.4 across spoke-good & spoke-noisy -> must NOT inherit poisoned move/asker average
+    const [newReplica] = foldFrom(rows, ["call/z_op@spoke-backup|asker:person"], 1e9, 1e9)
+    expect(newReplica!.from).toBe("none")
+    expect(newReplica!.alpha).toBe(1)
+    expect(newReplica!.beta).toBe(1)
+  })
+
+  test("[MUST-FAIL] observer calibration exposes observer:<shape>|<actor>@<vessel> and down-weights noisy observer", () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.9, depth: 8 })]
+    const ask = mk("z_ask", "person", { q: 1 }); rows.push(ask)
+    // 4 items where detector says r=0, noisy observer says r=1, good observer says r=0
+    for (let i = 0; i < 4; i++) {
+      const s = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_op", cell: `call/z_op|i${i}` })
+      const out = mk("z_out", "walk", { selection_ref: s.id, tree: `t${i}`, input_refs: [ask.id] })
+      const det = mk("z_sensor", "detector", { r: 0, input_refs: [out.id] })
+      const pGood = mk("z_judge", "person", { r: 0, user_id: "u_good", vessel_id: "surf-1", tree: `t${i}`, input_refs: [ask.id, out.id] })
+      const pBad = mk("z_judge", "person", { r: 1, user_id: "u_noisy", vessel_id: "surf-2", tree: `t${i}`, input_refs: [ask.id, out.id] })
+      rows.push(s, out, det, pGood, pBad)
+    }
+    const [calGood, calBad] = foldFrom(rows, ["observer:z_judge|u_good@surf-1", "observer:z_judge|u_noisy@surf-2"], 1e9, 1e9)
+    expect(calGood!.alpha).toBe(5)
+    expect(calGood!.beta).toBe(1)
+    expect(calBad!.alpha).toBe(1)
+    expect(calBad!.beta).toBe(5)
+    // On a new item judged ONLY by u_noisy (r=1), its weight is down-weighted to 2*(1+0)/(2+4) = 1/3
+    const sNew = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_fresh", cell: "call/z_fresh|fresh" })
+    const outNew = mk("z_out", "walk", { selection_ref: sNew.id, tree: "t_fresh", input_refs: [ask.id] })
+    const pBadNew = mk("z_judge", "person", { r: 1, user_id: "u_noisy", vessel_id: "surf-2", tree: "t_fresh", input_refs: [ask.id, outNew.id] })
+    rows.push(sNew, outNew, pBadNew)
+    const [pFresh] = foldFrom(rows, ["call/z_fresh|fresh"], 1e9, 1e9)
+    expect(pFresh!.alpha).toBeCloseTo(1 + 2 / 6, 6)
+  })
+
+  test("[MUST-FAIL] symmetric B1x!=0: unconsumed superseded walk output is debited and unconsumed request output gets no w_use_win", () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, w_check: 0.5, w_use_win: 0.25, gamma: 0.9, depth: 8 })]
+    const ask = mk("z_ask", "person", {}); rows.push(ask)
+    const sReq = mk("selection", "walk", { arm: "treated", root: ask.id, a: "produce/request/ch1", cell: "produce/request|a" })
+    const req = mk("request", "described", { selection_ref: sReq.id, root: ask.id, input_refs: [ask.id], pointer: { type: "z_tool" } })
+    const sCall1 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_tool", cell: "call/z_tool|a", from: req.id })
+    const wOut1 = mk("z_tool_res", "walk", { selection_ref: sCall1.id, root: ask.id, input_refs: [ask.id] })
+    const sCall2 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_tool", cell: "call/z_tool|b", from: req.id })
+    const wOut2 = mk("z_tool_res", "walk", { selection_ref: sCall2.id, root: ask.id, input_refs: [ask.id] })
+    rows.push(sReq, req, sCall1, wOut1, sCall2, wOut2)
+    // wOut1 was superseded by wOut2 without being consumed -> sCall1 debited!
+    expect(unconsumedSuperseded(rows, 1e9, 1e9).some((g) => g.judged === sCall1.id && g.r === 0)).toBe(true)
+    // Neither wOut1 nor wOut2 was consumed downstream -> req gets NO consumedUse credit!
+    expect(consumedUse(rows, 1e9, 1e9).some((g) => g.id === req.id)).toBe(false)
+    // Now consume wOut2 -> req earns w_use_win!
+    const sNext = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_next", cell: "call/z_next|a", input_refs: [wOut2.id] })
+    rows.push(sNext)
+    expect(consumedUse(rows, 1e9, 1e9).some((g) => g.id === req.id)).toBe(true)
+  })
+
+  test("[MUST-FAIL] true input_refs lineage on call/* propagates credit past sel.from", () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.5, depth: 6 })]
+    const ask = mk("z_ask", "person", {}); rows.push(ask)
+    const s1 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_a", cell: "call/z_a|x" })
+    const o1 = mk("z_a_out", "walk", { selection_ref: s1.id, input_refs: [ask.id] })
+    const req = mk("request", "described", { selection_ref: "none", input_refs: [ask.id] })
+    const s2 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_b", cell: "call/z_b|x", from: req.id, input_refs: [o1.id] })
+    rows.push(s1, o1, req, s2)
+    const r = reached(indexOf(rows), s2.id, { w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.5, depth: 6 }, { by: "person", r: 1 })
+    expect(r.get(s1.id)).toBe(0.5)
+  })
+
+  test("[MUST-FAIL] 10k-row incremental liveOf parity and <25ms append-fold latency", () => {
+    seq = 0
+    const rows: Row[] = [
+      mk("arm", "owner", { vessel_id: "walk", arm: "treated", as_of_seq: 1e9 }),
+      mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.8, depth: 8 }),
+    ]
+    const ask = mk("z_ask", "person", {}); rows.push(ask)
+    for (let i = 0; i < 10_000; i++) {
+      rows.push(mk("z_noise", "walk", { root: ask.id, idx: i }))
+    }
+    // Warm incremental index
+    liveOf(rows)
+    const t0 = performance.now()
+    const s = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_fast", cell: "call/z_fast|x" })
+    const f = mk("failure", "walk", { selection_ref: s.id, status: 422, blames: "request" })
+    rows.push(s, f)
+    const posts = foldFrom(rows, ["call/z_fast|x"], 1e9, seq)
+    const elapsed = performance.now() - t0
+    expect(posts[0]!.beta).toBe(2)
+    expect(elapsed).toBeLessThan(25)
+    // Verify parity against a brand-new cloned array (cold fold)
+    const cold = foldFrom([...rows], ["call/z_fast|x"], 1e9, seq)
+    expect(cold[0]).toEqual(posts[0])
+    const at = seq
+    const sCheck = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_fast", cell: "call/z_fast|x", cands: [{ id: "call/z_fast", root: ask.id }], posts: [{ alpha: posts[0]!.alpha, beta: posts[0]!.beta }], posts_seq: at })
+    rows.push(sCheck)
+    expect(verifySelections(rows, [sCheck]).mismatches).toEqual([])
+  })
+})

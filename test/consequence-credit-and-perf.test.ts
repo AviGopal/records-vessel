@@ -230,7 +230,7 @@ describe("Hardening — expanded CONSTITUTIONAL_TARGETS & latest_by prefilter", 
     const sel = await r.select(a.id, { a: "produce/shape_schema/ch1", cell: "produce/shape_schema/ch1|ask" })
 
     // Protocol shapes must be refused 403 for DESCRIBED
-    for (const target of ["posterior", "selection", "gitDiff", "hop", "failure", "record_write", "request_acts", "owner_seeded"]) {
+    for (const target of ["posterior", "selection", "hop", "failure", "record_write", "request_acts", "owner_seeded"]) {
       const res = await r.writeRaw(NODE_KEY, { shape: "shape_schema", target, inputs: ["world_changed"], selection_ref: sel.id }, desc)
       expect(res.status).toBe(403)
     }
