@@ -203,15 +203,14 @@ const isCleanEarnedTemplateRaw = (t: Row): boolean => {
   }
   return !bad([t.calls ?? []].flat())
 }
-const isEarnedDescriptor = (r: Row, done: Set<string>, byId: Map<string, Row>): boolean => {
+const ctxStatsMemo = new WeakMap<ReturnType<typeof contextUseGrades>, Map<string, { n: number; wins: number; losses: number }>>(), isEarnedDescriptor = (r: Row, done: Set<string>, byId: Map<string, Row>): boolean => {
   if (r.role !== DESCRIBED || (r.shape !== SHAPE_SCHEMA && r.shape !== SHAPE_DESCRIPTION)) return false
-  const s = byId.get(String(r.selection_ref))
-  if (s === undefined || s.shape !== SELECTION || String(s.arm) !== TREATED) return false
+  const s = byId.get(String(r.selection_ref)); if (s === undefined || s.shape !== SELECTION || String(s.arm) !== TREATED) return false
   if (![s.root, s.pool_refs, s.input_refs].flat().filter((x) => x !== undefined).some((id) => done.has(String(id)))) return false
   const targetName = String(r.shape === SHAPE_SCHEMA ? r.target : r.of); if (targetName === "") return true
-  const exactCell = `context|${targetName}|*`; let n = 0, wins = 0, losses = 0
-  for (const g of contextUseGrades(rows, seq, seq)) if (g.cells.has(exactCell)) { n++; wins += g.r; losses += 1 - g.r }
-  return !isRetiredByNegativeLift({ n, alpha: 1 + wins, beta: 1 + losses })
+  const gs = contextUseGrades(rows, seq, seq); let m = ctxStatsMemo.get(gs)
+  if (m === undefined) { m = new Map(); for (const g of gs) for (const c of g.cells) if (c.endsWith("|*")) { const st = m.get(c) ?? { n: 0, wins: 0, losses: 0 }; st.n++; st.wins += g.r; st.losses += 1 - g.r; m.set(c, st) }; ctxStatsMemo.set(gs, m) }
+  const st = m.get(`context|${targetName}|*`); return st === undefined || !isRetiredByNegativeLift({ n: st.n, alpha: 1 + st.wins, beta: 1 + st.losses })
 }
 let calledMemo: { firstId: string; map: Map<string, { n: number; out: string[] }> } | undefined
 const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> }): (t: Row) => boolean => {
@@ -231,12 +230,13 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
   const replays = (calls: string[], ran: string[]): boolean => { let i = 0; for (const shape of ran) if (i < calls.length && shape === calls[i]) i++; return calls.length > 0 && i === calls.length }
   const offerRule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === ACTIVITY_TEMPLATE).sort((a, b) => a.seq - b.seq).at(-1)
   const offerAt = typeof offerRule?.offer_at === "number" && Number.isInteger(offerRule.offer_at) && offerRule.offer_at >= 1 ? Number(offerRule.offer_at) : 1
+  let shapeIdx: Map<string, string[]> | undefined; const rootsWith = (sh: string): string[] => { if (shapeIdx === undefined) { shapeIdx = new Map(); for (const r of byRoot.keys()) for (const s of new Set(calledIn(r))) into(shapeIdx, s, r) }; return shapeIdx.get(sh) ?? [] }
   return (t: Row): boolean => {
     const own = byId.get(String(t.selection_ref)), calls = [t.calls].flat().map((c) => String((c as { shape?: unknown } | undefined)?.shape ?? ""))
     const ownKeys = new Set([own?.root, own?.pool_refs, own?.input_refs, t.root, t.input_refs].flat().filter((x) => x !== undefined).map(String).filter((id) => done.has(id)).map(keyOf))
     if (![...ownKeys].some((k) => replays(calls, calledIn(k)))) return false
     if (offerAt <= 1) return true
-    let matched = 0; for (const k of new Set([...ownKeys, ...byRoot.keys()])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
+    let matched = 0; for (const k of new Set([...ownKeys, ...rootsWith(calls[0] ?? "")])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
     return false
   }
 }
