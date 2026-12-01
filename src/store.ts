@@ -91,7 +91,7 @@ const openGaps = (from: Row[]): Row[] => {
   const lv = liveOf(from)
   if (from === rows && openGapsCache !== undefined && openGapsCache.firstId === lv.firstId && openGapsCache.len <= rows.length) {
     let dirty = false
-    for (let i = openGapsCache.len; i < rows.length; i++) { const r = rows[i]!; if (r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === FAILURE || r.shape === ACTIVITY_TEMPLATE || (r.role === OWNER && (r.shape === HOLD_FACT || r.shape === REPOSITORY || r.shape === CREDITS)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === SELECTION && [r.root, r.pool_refs, r.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) { dirty = true; break } }
+    for (let i = openGapsCache.len; i < rows.length; i++) { const r = rows[i]!, fs = r.shape === FAILURE ? lv.sels.get(String(r.selection_ref)) : undefined; if (r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === ACTIVITY_TEMPLATE || (r.shape === FAILURE && (fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) || (r.role === OWNER && (r.shape === HOLD_FACT || r.shape === REPOSITORY || r.shape === CREDITS)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === SELECTION && [r.root, r.pool_refs, r.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) { dirty = true; break } }
     if (!dirty) { openGapsCache.len = rows.length; return openGapsCache.val }
   }
   const latest = new Map<string, Row>(), facts = holdFacts(), latestRepos = new Map<string, Row>()
@@ -283,7 +283,7 @@ const shared = (w: string): Row[] => {
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
   for (const r of [...(lv.byShape.get(SHAPE_SCHEMA) ?? []), ...(lv.byShape.get(SHAPE_DESCRIPTION) ?? [])]) if (r.role === DESCRIBED && isEarnedDescriptor(r, verified.done, verified.byId)) out.push(r)
   const tplFirstShapes = new Set<string>()
-  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "") tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r) }
+  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "" && !admitted.has(r.id) && !scheduled.has(r.id)) tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r) }
   const hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY), keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
   out.sort((a, b) => a.seq - b.seq); sharedCache = { w, firstId: lv.firstId, len: rows.length, rows: out, done: verified.done, tplFirstShapes, keepsUp }; return out
 }
