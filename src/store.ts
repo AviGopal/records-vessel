@@ -145,7 +145,7 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
     for (const h of lv.hopsBySel.get(sel) ?? []) if (h.writer === w) under(sel, h.id)
     for (const f of lv.failuresBySel.get(sel) ?? []) if (f.writer === w) under(sel, f.id)
   }
-  for (const r of lv.rootlessWalkFailures) if (r.writer === w) for (const id of [r.input_refs].flat()) for (const i of ofRoot.get(String(id)) ?? []) keep[i]!.add(r.id)
+  for (const r of lv.rootlessWalkFailures) if (r.writer === w) for (const id of [...[r.input_refs].flat(), ...(typeof r.root === "string" ? [r.root] : [])]) for (const i of ofRoot.get(String(id)) ?? []) keep[i]!.add(r.id)
   for (const r of lv.byShape.get(OUTCOME) ?? []) if (r.role === DESCRIBED) under(String(r.selection_ref), r.id)
   const held = new Map<string, number[]>(), joined: Array<[number, string]> = []
   keep.forEach((ids, i) => { for (const id of ids) into(held, id, i) })
