@@ -145,12 +145,13 @@ describe("records serving the summary", () => {
   })
   afterAll(() => { vessel?.kill(); discovery?.stop(); identity?.stop(); rmSync(dir, { recursive: true, force: true }) })
 
-  test("[MUST-FAIL] the registration declares record_summary only: record_read is served but never declared", () => {
+  test("[MUST-FAIL] the registration declares record_summary, record_read, and posterior", () => {
     const reg = discovery.seen.find((s) => s.path === "/register")!.body as any
-    expect(reg.shapes).toEqual(expect.arrayContaining(["record_read", "record_summary"]))
-    expect(Object.keys(reg.shape_inputs)).toEqual(["record_summary"])
+    expect(reg.shapes).toEqual(expect.arrayContaining(["record_read", "record_summary", "posterior"]))
+    expect(Object.keys(reg.shape_inputs).sort()).toEqual(["posterior", "record_read", "record_summary"])
     expect(reg.shape_inputs.record_summary.required).toEqual(["shape", "summarize"])
-    expect(Object.keys(reg.shape_descriptions)).toEqual(["record_summary"])
+    expect(Object.keys(reg.shape_descriptions).sort()).toEqual(["posterior", "record_read", "record_summary"])
+    expect(reg.shape_answers).toEqual({ record_summary: "recordSummary", record_read: "recordReadResult", posterior: "posteriorResult" })
   })
 
   test("[MUST-FAIL] a summary read answers counts and no row", async () => {

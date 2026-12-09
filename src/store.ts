@@ -4,15 +4,15 @@ import { dirname, join } from "node:path"
 import { DATA_DIR } from "./config"
 import { rowsIn } from "./rows-file"
 import { CONSTITUTIONAL_TARGETS, deadlineAsks, declaredAsks, exogenous, isAsk, isDeadline, OWNER_SHAPES } from "./asks"
-import { LAPSE, allTemplateOwnStats, blames, computeStability, contextUseGrades, gapObservations, grades, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing, unconsumedSuperseded } from "./fold"
+import { LAPSE, allSchemaOwnStats, allTemplateOwnStats, blames, computeStability, consumptionInfoAt, gapObservations, grades, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing } from "./fold"
 import { ACTIVITY_TEMPLATE, ARM, ASK_STATE, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OUTCOME, OWNER, PERSON, PERSON_WAIT, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WAIT_BOUND, WALK } from "./shapes"
 
 export type Row = { shape: string; id: string; seq: number; t: string; writer: string; role: string; input_refs: string[]; [k: string]: unknown }
 export type Query = { shape?: string; ids?: string[]; after_seq?: number; refs_to?: string; where?: Record<string, unknown>; episode?: string; roots?: string; calls?: string[] | "all"; latest_by?: string; root?: string; call_id?: string; output?: boolean; head?: boolean; has?: string; stored?: boolean; limit?: number; omit?: Record<string, string[]>; arm?: string }
 export type Call = { call_id: string; type: string; selection_ref: string; root: string; open: boolean; state: "started" | "ended" | "failed" | "abandoned"; seq: number; t: string; output?: unknown }
-const MINE = new Set([SELECTION, HOP, FAILURE]), FILE = join(DATA_DIR, "rows")
-if (!existsSync(dirname(DATA_DIR))) { console.error(`[records] the data directory's parent ${dirname(DATA_DIR)} does not exist: not making a store outside the fleet's volume`); process.exit(1) }
-if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { mode: 0o700 })
+const MINE = new Set([SELECTION, HOP, FAILURE]), DIR = process.env.RECORDS_DATA_DIR || DATA_DIR, FILE = join(DIR, "rows")
+if (!existsSync(dirname(DIR))) { console.error(`[records] the data directory's parent ${dirname(DIR)} does not exist: not making a store outside the fleet's volume`); process.exit(1) }
+if (!existsSync(DIR)) mkdirSync(DIR, { mode: 0o700 })
 appendFileSync(FILE, "")
 export const rows: Row[] = await rowsIn<Row>(Bun.file(FILE).stream())
 let seq = rows.length, wakers: Array<() => void> = [], saidUnbounded = false
@@ -203,18 +203,9 @@ const isCleanEarnedTemplateRaw = (t: Row): boolean => {
   }
   return !bad([t.calls ?? []].flat())
 }
-const ctxStatsMemo = new WeakMap<ReturnType<typeof contextUseGrades>, Map<string, { n: number; wins: number; losses: number }>>(), isEarnedDescriptor = (r: Row, done: Set<string>, byId: Map<string, Row>): boolean => {
-  if (r.role !== DESCRIBED || (r.shape !== SHAPE_SCHEMA && r.shape !== SHAPE_DESCRIPTION)) return false
-  const s = byId.get(String(r.selection_ref)); if (s === undefined || s.shape !== SELECTION || String(s.arm) !== TREATED) return false
-  if (![s.root, s.pool_refs, s.input_refs].flat().filter((x) => x !== undefined).some((id) => done.has(String(id)))) return false
-  const targetName = String(r.shape === SHAPE_SCHEMA ? r.target : r.of); if (targetName === "") return true
-  const gs = contextUseGrades(rows, seq, seq); let m = ctxStatsMemo.get(gs)
-  if (m === undefined) { m = new Map(); for (const g of gs) for (const c of g.cells) if (c.endsWith("|*")) { const st = m.get(c) ?? { n: 0, wins: 0, losses: 0 }; st.n++; st.wins += g.r; st.losses += 1 - g.r; m.set(c, st) }; ctxStatsMemo.set(gs, m) }
-  const st = m.get(`context|${targetName}|*`); return st === undefined || !isRetiredByNegativeLift({ n: st.n, alpha: 1 + st.wins, beta: 1 + st.losses })
-}
 let calledMemo: { firstId: string; map: Map<string, { n: number; out: string[] }> } | undefined
 const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> }): (t: Row) => boolean => {
-  const lv = liveOf(rows), { done, episodeKey, byId } = verified, keyOf = (id: string): string => episodeKey.get(id) ?? id
+  const lv = liveOf(rows), { done, episodeKey, byId } = verified, keyOf = (id: string): string => episodeKey.get(id) ?? id, { consumersById } = consumptionInfoAt(rows, seq, seq)
   if (calledMemo === undefined || calledMemo.firstId !== lv.firstId) calledMemo = { firstId: lv.firstId, map: new Map() }
   const byRoot = new Map<string, Set<string>>(), cm = calledMemo.map
   const addSel = (k: string, s: Row) => { if (s.writer !== w) return; const g = keyOf(k), set = byRoot.get(g); if (set) set.add(s.id); else byRoot.set(g, new Set([s.id])) }
@@ -231,9 +222,29 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
   const offerRule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === ACTIVITY_TEMPLATE).sort((a, b) => a.seq - b.seq).at(-1)
   const offerAt = typeof offerRule?.offer_at === "number" && Number.isInteger(offerRule.offer_at) && offerRule.offer_at >= 1 ? Number(offerRule.offer_at) : 1
   let shapeIdx: Map<string, string[]> | undefined; const rootsWith = (sh: string): string[] => { if (shapeIdx === undefined) { shapeIdx = new Map(); for (const r of byRoot.keys()) for (const s of new Set(calledIn(r))) into(shapeIdx, s, r) }; return shapeIdx.get(sh) ?? [] }
+  const leafCallsOf = (row: Row | undefined, seenIds = new Set<string>(), depth = 0): string[] => {
+    if (!row || depth > 4) return []
+    const nextSeen = new Set([...seenIds, row.id])
+    return [row.calls ?? []].flat().flatMap((c) => {
+      const o = c as { shape?: unknown; pointer?: { template_ref?: unknown } } | undefined
+      const sh = String(o?.shape ?? "")
+      if (sh === ACTIVITY_TEMPLATE && typeof o?.pointer?.template_ref === "string" && !nextSeen.has(o.pointer.template_ref)) {
+        return leafCallsOf(byId.get(o.pointer.template_ref), nextSeen, depth + 1)
+      }
+      return sh ? [sh] : []
+    })
+  }
   return (t: Row): boolean => {
-    const own = byId.get(String(t.selection_ref)), calls = [t.calls].flat().map((c) => String((c as { shape?: unknown } | undefined)?.shape ?? ""))
-    const ownKeys = new Set([own?.root, own?.pool_refs, own?.input_refs, t.root, t.input_refs].flat().filter((x) => x !== undefined).map(String).filter((id) => done.has(id)).map(keyOf))
+    const own = byId.get(String(t.selection_ref)), calls = leafCallsOf(t)
+    const rawRefs = [own?.root, own?.pool_refs, own?.input_refs, t.root, t.input_refs].flat().filter((x) => x !== undefined).map(String)
+    const ownKeys = new Set(rawRefs.filter((id) => done.has(id)).map(keyOf))
+    if (t.role === WALK) {
+      const consumedByOther = rawRefs.some((id) => (consumersById.get(id) ?? []).some((s) => s.id !== String(t.selection_ref)))
+      if (offerAt <= 1) return calls.length > 0 && (ownKeys.size > 0 || consumedByOther)
+      if (ownKeys.size === 0 && !consumedByOther) return false
+      let matched = 0; for (const k of new Set([...ownKeys, ...rootsWith(calls[0] ?? "")])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
+      return false
+    }
     if (![...ownKeys].some((k) => replays(calls, calledIn(k)))) return false
     if (offerAt <= 1) return true
     let matched = 0; for (const k of new Set([...ownKeys, ...rootsWith(calls[0] ?? "")])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
@@ -242,7 +253,7 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
 }
 const sigKeyCache = new WeakMap<Row, string>()
 const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: Set<string>): { admitted: Set<string>; freshCount: number } => {
-  const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const s = r.sig === undefined ? `id:${r.id}` : JSON.stringify({ in: (r.sig as { in: unknown }).in, out: (r.sig as { out: unknown }).out, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
+  const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const sig = r.sig as { in: unknown; out: unknown } | undefined; const s = sig === undefined ? `id:${r.id}` : r.role === WALK ? JSON.stringify({ in: sig.in, out: sig.out, calls: [r.calls ?? []].flat() }) : JSON.stringify({ in: sig.in, out: sig.out, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
   const statsByTpl = allTemplateOwnStats(rows, seq, seq), hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY)
   const keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
   const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
@@ -258,7 +269,17 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
   const freshByKey = new Map<string, Row>()
   for (const { row: r, sigKey } of freshCands) if (!provenByKey.has(sigKey)) { const prev = freshByKey.get(sigKey); if (prev === undefined || r.seq > prev.seq) freshByKey.set(sigKey, r) }
   const freshKept = keepsUp ? [...freshByKey.values()].sort((a, b) => b.seq - a.seq).slice(0, MAX_FRESH_TEMPLATES) : []
-  return { admitted: new Set<string>([...legacyIds, ...[...provenByKey.values()].map((x) => x.row.id), ...freshKept.map((r) => r.id)]), freshCount: freshKept.length }
+  const admitted = new Set<string>([...legacyIds, ...[...provenByKey.values()].map((x) => x.row.id), ...freshKept.map((r) => r.id)])
+  const cleanById = new Map(clean.map((r) => [r.id, r])), queue = [...admitted]
+  while (queue.length > 0) {
+    const cur = cleanById.get(queue.pop()!)
+    for (const c of [cur?.calls ?? []].flat()) {
+      const o = c as { shape?: unknown; pointer?: { template_ref?: unknown } } | undefined
+      const ref = o?.shape === ACTIVITY_TEMPLATE && typeof o.pointer?.template_ref === "string" ? o.pointer.template_ref : ""
+      if (ref !== "" && !admitted.has(ref) && cleanById.has(ref)) { admitted.add(ref); queue.push(ref) }
+    }
+  }
+  return { admitted, freshCount: freshKept.length }
 }
 const rhythmTemplates = (): Set<string> => {
   const latest = new Map<string, Row>()
@@ -274,16 +295,40 @@ const shared = (w: string): Row[] => {
     const verdictTouches = (r: Row): boolean => sharedCache!.keepsUp !== curKeepsUp() || (r.r === 0 && [r.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))) || [r.input_refs].flat().some((raw) => { const ref = String(raw), tgt = lv.byId.get(ref), rid = String(lv.sels.get(String(tgt?.selection_ref))?.root ?? tgt?.root ?? ref); return lv.byId.get(rid)?.shape === GAP || (lv.selsByRoot.get(rid) ?? []).some((s) => String(s.a ?? "").startsWith("run/") || (lv.made.get(s.id) ?? []).some((m) => m.shape === SHAPE_SCHEMA || m.shape === SHAPE_DESCRIPTION) || (lv.hopsBySel.get(s.id) ?? []).some((h) => h.phase === "started" && sharedCache!.tplFirstShapes.has(String(h.pointer_type)))) })
     for (let i = sharedCache.len; i < rows.length; i++) {
       const r = rows[i]!, hs = r.shape === HOP && r.phase === "ended" ? lv.sels.get(String(r.selection_ref)) : undefined
-      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && verdictTouches(r)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/")))) { dirty = true; break }
+      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && verdictTouches(r)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/"))) || ((lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).some((t) => t.role === WALK) && (r.shape === SELECTION || r.role === DESCRIBED || r.shape === HOP))) { dirty = true; break }
     }
     if (!dirty) { sharedCache.len = rows.length; return sharedCache.rows }
   }
+  const arm = armOf(w)[0], asOf = typeof arm?.as_of_seq === "number" && Number.isFinite(arm.as_of_seq) ? arm.as_of_seq : Infinity
   const verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates(), { admitted } = admittedEarnedTemplates(w, earned(w, verified), scheduled), declared = askShapes()
   const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape)), out: Row[] = []
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
-  for (const r of [...(lv.byShape.get(SHAPE_SCHEMA) ?? []), ...(lv.byShape.get(SHAPE_DESCRIPTION) ?? [])]) if (r.role === DESCRIBED && isEarnedDescriptor(r, verified.done, verified.byId)) out.push(r)
+  const latestDescSchemas = new Map<string, Row>()
+  for (const r of lv.byShape.get(SHAPE_SCHEMA) ?? []) {
+    if (r.role !== DESCRIBED || r.seq > asOf) continue
+    const key = `${String(r.target ?? "")}|${String(r.variant ?? "")}`
+    const prev = latestDescSchemas.get(key)
+    if (prev === undefined || r.seq > prev.seq) latestDescSchemas.set(key, r)
+  }
+  const supersededTargets = new Set<string>()
+  for (const r of latestDescSchemas.values()) {
+    if (r.retired === true) continue
+    for (const sup of [r.supersedes ?? []].flat()) {
+      if (typeof sup === "string" && sup.trim() !== "") supersededTargets.add(sup.trim())
+    }
+  }
+  const schemaStats = latestDescSchemas.size > 0 ? allSchemaOwnStats(rows, asOf, seq) : new Map()
+  for (const r of latestDescSchemas.values()) {
+    if (r.retired === true) continue
+    const target = String(r.target ?? "")
+    if (target !== "" && supersededTargets.has(target)) continue
+    const st = schemaStats.get(target)
+    if (st !== undefined && isRetiredByNegativeLift(st)) continue
+    out.push(r)
+  }
+  for (const r of lv.byShape.get(SHAPE_DESCRIPTION) ?? []) if (r.role === DESCRIBED && r.seq <= asOf) out.push(r)
   const tplFirstShapes = new Set<string>()
-  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "" && !admitted.has(r.id) && !scheduled.has(r.id)) tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && admitted.has(r.id))) out.push(r) }
+  for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "" && !admitted.has(r.id) && !scheduled.has(r.id)) tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && r.seq <= asOf && admitted.has(r.id))) out.push(r) }
   out.sort((a, b) => a.seq - b.seq); sharedCache = { w, firstId: lv.firstId, len: rows.length, rows: out, done: verified.done, tplFirstShapes, keepsUp: curKeepsUp() }; return out
 }
 export const episode = (w: string): Row[] => { const lv = liveOf(rows), [root] = openRoots(w), st = computeStability(rows), keep = new Set([...(root ? rootRows(w, [root])[0]! : []), ...shared(w)].map((r) => r.id)), out = lv.byId.size < rows.length ? rows.filter((r) => keep.has(r.id)) : [...keep].map((id) => lv.byId.get(id)!).filter(Boolean).sort((a, b) => a.seq - b.seq); return st === undefined ? out : [...out, st] }
@@ -318,7 +363,7 @@ export const wait = (shapes: string[], afterSeq: number, deadline?: number, epis
 export const waitAsked = (p: { shapes?: unknown; after_seq?: unknown; until?: unknown; episode?: unknown }): Promise<Row | null> =>
   wait(Array.isArray(p.shapes) ? p.shapes.map(String) : [], Number(p.after_seq), p.until === undefined ? undefined : Number(p.until), p.episode === undefined ? undefined : String(p.episode))
 export const waitExact = (shapes: string[], afterSeq: number, where: Record<string, unknown> | undefined): Promise<Row> =>
-  until(() => { const want = new Set(shapes); return read({ after_seq: afterSeq, where }).filter((r) => want.has(r.shape)) }) as Promise<Row>
+  until(() => { const want = new Set(shapes); return read({ after_seq: afterSeq, where }).filter((r) => want.has(r.shape)).slice(-1) }) as Promise<Row>
 export const lapsed = (deadlineShape: string, _answerShape: string, now: number, of?: string[]): Row[] => {
   const byId = new Map(rows.map((r) => [r.id, r])), declared = askShapes(), done = closed(false), first = new Map<string, Row>(), out = new Map<string, Row>()
   const judged = new Set(grades(rows, seq, seq).filter((k) => k.by !== LAPSE && (k.ok || k.refused === "by_rule")).map((k) => k.judged))
@@ -406,11 +451,11 @@ const withStanding = (out: Row[]): Row[] => {
   if (!out.some((r) => r.shape === OUTCOME || lapses.has(r.id))) return out
   return out.map((r) => { const l = lapses.get(r.id); return l !== undefined ? { ...r, lapsed: { at: r.at, standing: l } } : r.shape !== OUTCOME ? r : { ...r, standing: m.get(r.id) ?? { counted: false, why: "not_a_grader" } } })
 }
-let useAt: { seq: number; of: Map<string, { r: number; key: string }> } | undefined
+let tplStatsAt: { seq: number; of: Map<string, { n: number; alpha: number; beta: number; rate: number }> } | undefined
 const withUse = (out: Row[]): Row[] => {
-  if (!out.some((r) => r.shape === SELECTION)) return out
-  if (useAt?.seq !== seq) useAt = { seq, of: new Map(unconsumedSuperseded(rows, seq, seq).map((g) => [g.judged, { r: g.r, key: g.key }])) }
-  return out.map((r) => { if (r.shape !== SELECTION) return r; const { use: _u, ...rest } = r, u = useAt!.of.get(r.id); return (u === undefined ? rest : { ...rest, use: u }) as Row })
+  if (!out.some((r) => r.shape === ACTIVITY_TEMPLATE)) return out
+  if (tplStatsAt?.seq !== seq) tplStatsAt = { seq, of: allTemplateOwnStats(rows, seq, seq) }
+  return out.map((r) => r.shape === ACTIVITY_TEMPLATE ? ({ ...r, own_stats: tplStatsAt!.of.get(r.id) ?? { n: 0, alpha: 1, beta: 1, rate: 0.5 } } as Row) : r)
 }
 const BY = ["shape", "ids", "refs_to", "where", "limit"] as const, ONLY_BESIDE = ["after_seq", "has", "latest_by"] as const
 const TYPES: Record<string, (v: unknown) => boolean> = {
@@ -445,10 +490,6 @@ export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes
     const states = openAskStates().filter((r) => Object.entries(q.where ?? {}).every(([k, v]) => holds(r[k], v)))
     return q.limit === undefined ? states : states.slice(-q.limit)
   }
-  let prefilter: ((r: Row) => boolean) | undefined
-  if (q.stored !== true && (q.shape === undefined || q.shape === SHAPE_SCHEMA || q.shape === SHAPE_DESCRIPTION) && rows.some((r) => (r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION) && r.role === DESCRIBED)) {
-    const { done, byId } = verifiedClosedEpisodes(); prefilter = (r) => !((r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION) && r.role === DESCRIBED) || isEarnedDescriptor(r, done, byId)
-  }
-  const matched = read(q, prefilter), kept = q.limit === undefined ? matched : matched.slice(-q.limit)
+  const matched = read(q), kept = q.limit === undefined ? matched : matched.slice(-q.limit)
   return withStanding(q.stored === true ? kept : withUse(factsOn(kept)))
 }

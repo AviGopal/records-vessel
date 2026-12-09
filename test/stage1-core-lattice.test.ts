@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, test } from "bun:test"
-import { consumedUse, foldFrom, landGrades, liveOf, reached, unconsumedSuperseded, verifySelections, indexOf } from "../src/fold"
+import { foldFrom, landGrades, liveOf, reached, verifySelections, indexOf } from "../src/fold"
 import type { Row } from "../src/store"
 
 let seq = 0
@@ -63,7 +63,7 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
     expect(pFresh!.alpha).toBeCloseTo(1 + 2 / 6, 6)
   })
 
-  test("[MUST-FAIL] symmetric B1x!=0: unconsumed superseded walk output is debited and unconsumed request output gets no w_use_win", () => {
+  test("[MUST-FAIL] Law 1 pure outcome fold: unsettled outputs keep prior (alpha=1, beta=1) with zero mid-episode proxy farming or same-shape superseding debit", () => {
     seq = 0
     const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, w_check: 0.5, w_use_win: 0.25, gamma: 0.9, depth: 8 })]
     const ask = mk("z_ask", "person", {}); rows.push(ask)
@@ -73,15 +73,12 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
     const wOut1 = mk("z_tool_res", "walk", { selection_ref: sCall1.id, root: ask.id, input_refs: [ask.id] })
     const sCall2 = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_tool", cell: "call/z_tool|b", from: req.id })
     const wOut2 = mk("z_tool_res", "walk", { selection_ref: sCall2.id, root: ask.id, input_refs: [ask.id] })
-    rows.push(sReq, req, sCall1, wOut1, sCall2, wOut2)
-    // wOut1 was superseded by wOut2 without being consumed -> sCall1 debited!
-    expect(unconsumedSuperseded(rows, 1e9, 1e9).some((g) => g.judged === sCall1.id && g.r === 0)).toBe(true)
-    // Neither wOut1 nor wOut2 was consumed downstream -> req gets NO consumedUse credit!
-    expect(consumedUse(rows, 1e9, 1e9).some((g) => g.id === req.id)).toBe(false)
-    // Now consume wOut2 -> req earns w_use_win!
     const sNext = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/z_next", cell: "call/z_next|a", input_refs: [wOut2.id] })
-    rows.push(sNext)
-    expect(consumedUse(rows, 1e9, 1e9).some((g) => g.id === req.id)).toBe(true)
+    rows.push(sReq, req, sCall1, wOut1, sCall2, wOut2, sNext)
+    const [pReq, pCall1, pCall2] = foldFrom(rows, ["produce/request|a", "call/z_tool|a", "call/z_tool|b"], 1e9, 1e9)
+    expect(pReq).toMatchObject({ alpha: 1, beta: 1 })
+    expect(pCall1).toMatchObject({ alpha: 1, beta: 1 })
+    expect(pCall2).toMatchObject({ alpha: 1, beta: 1 })
   })
 
   test("[MUST-FAIL] true input_refs lineage on call/* propagates credit past sel.from", () => {
@@ -219,5 +216,109 @@ describe("Stage 1 core lattice invariants in records-vessel", () => {
 
     const { isCleanEarnedTemplate } = await import("../src/store")
     expect(isCleanEarnedTemplate({ shape: "activity_template", id: "t-vacuous", seq: 99, t: "", writer: "d", role: "described", input_refs: [], sig: { in: [], out: ["z_out"] }, calls: [{ shape: "z_op", pointer: {} }] })).toBe(false)
+  })
+
+  test("[MUST-FAIL] settled-root unconsumed RUN/<tpl> debit and described shape_schema + hop.bound.from lineage", () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, w_check: 0.5, w_use_win: 0.25, gamma: 0.8, depth: 8 })]
+    const ask = mk("world_changed", "person", { what: "inspect file" }); rows.push(ask)
+    const sRun = mk("selection", "walk", { arm: "treated", root: ask.id, a: "run/tpl-gov", cell: "run/tpl-gov|world_changed,asker:person", pool_refs: [ask.id] })
+    const outGov = mk("recordSummary", "walk", { selection_ref: sRun.id, call_id: "c-gov", input_refs: [ask.id] })
+    const sCall = mk("selection", "walk", { arm: "treated", root: ask.id, a: "call/fs_read", cell: "call/fs_read|world_changed,asker:person", pool_refs: [ask.id] })
+    const outFile = mk("fileContent", "walk", { selection_ref: sCall.id, call_id: "c-file", input_refs: [ask.id] })
+    const sAns = mk("selection", "walk", { arm: "treated", root: ask.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,asker:person", pool_refs: [ask.id] })
+    const ans = mk("answer", "described", { selection_ref: sAns.id, root: ask.id, text: "ok", input_refs: [ask.id, outGov.id, outFile.id], uses: [outFile.id] })
+    rows.push(sRun, outGov, sCall, outFile, sAns, ans)
+
+    // Once person settles with r=1, unconsumed RUN/<tpl> gets 0 alpha credit and 0 beta debit, while consumed call/* gets r=1 credit
+    const outcome = mk("outcome", "person", { r: 1, input_refs: [ask.id, ans.id] })
+    rows.push(outcome)
+    const [pUnconsumedRun, pConsumedCall] = foldFrom(rows, [String(sRun.cell), String(sCall.cell)], 1e9, 1e9)
+    expect(pUnconsumedRun!.beta).toBe(1)
+    expect(pConsumedCall!.alpha).toBeCloseTo(1.8, 6)
+    expect(pConsumedCall!.beta).toBe(1)
+
+    // Described shape_schema registers inputs and hop.bound.from credits PRODUCED projection row along reached()
+    const sCoin = mk("selection", "walk", { arm: "treated", root: "g-top", a: "produce/shape_schema/open/ch1", cell: "produce/shape_schema/open/ch1|gap" })
+    const projSchema = mk("shape_schema", "described", { selection_ref: sCoin.id, target: "inquiry_proj", inputs: ["world_changed"], schema: { type: "object", properties: { p: { type: "string" } } } })
+    const ask2 = mk("world_changed", "person", { what: "inspect /a" })
+    const sProj = mk("selection", "walk", { arm: "treated", root: ask2.id, a: "produce/inquiry_proj/ch1", cell: "produce/inquiry_proj/ch1|world_changed", pool_refs: [ask2.id] })
+    const projRow = mk("inquiry_proj", "described", { selection_ref: sProj.id, root: ask2.id, p: "/a", input_refs: [ask2.id] })
+    const sTpl = mk("selection", "walk", { arm: "treated", root: ask2.id, a: "run/tpl-arch", cell: "run/tpl-arch|inquiry_proj", pool_refs: [ask2.id] })
+    const hopBound = mk("hop", "walk", { phase: "started", kind: "run", call_id: "c-b", selection_ref: sTpl.id, bound: [{ placeholder: "sig.in[0].p", from: projRow.id }] })
+    rows.push(sCoin, projSchema, ask2, sProj, projRow, sTpl, hopBound)
+    const reach = reached(indexOf(rows), sTpl.id, { w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.8, depth: 8 }, { by: "person", r: 1 })
+    expect(reach.get(sProj.id)).toBe(0.8)
+  })
+
+  test("[MUST-FAIL] multi-fileContent RUN/<tpl> takes 0 beta debit on r=1 win even when intermediate outputs are uncited, plus run/call context grades and composed earned()", async () => {
+    seq = 0
+    const rows: Row[] = [mk("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, w_check: 0.5, w_use_win: 0.25, gamma: 0.8, depth: 8 })]
+    const ask = mk("world_changed", "person", { what: "read version" }); rows.push(ask)
+    const sProj = mk("selection", "walk", { arm: "treated", root: ask.id, a: "produce/proj_a/ch1", cell: "produce/proj_a/ch1|world_changed,asker:person", pool_refs: [ask.id] })
+    const proj = mk("proj_a", "described", { selection_ref: sProj.id, root: ask.id, path: "/a", input_refs: [ask.id] })
+    const sRun = mk("selection", "walk", { arm: "treated", root: ask.id, a: "run/tpl-wide", cell: "run/tpl-wide|world_changed,asker:person", pool_refs: [ask.id] })
+    const o1 = mk("fileContent", "walk", { selection_ref: sRun.id, call_id: "c1", input_refs: [ask.id] })
+    const o2 = mk("fileContent", "walk", { selection_ref: sRun.id, call_id: "c2", input_refs: [ask.id] })
+    const o3 = mk("fileContent", "walk", { selection_ref: sRun.id, call_id: "c3", input_refs: [ask.id] })
+    const o4 = mk("fileContent", "walk", { selection_ref: sRun.id, call_id: "c4", input_refs: [ask.id] })
+    const sAns = mk("selection", "walk", { arm: "treated", root: ask.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,asker:person", pool_refs: [ask.id] })
+    const ans = mk("answer", "described", { selection_ref: sAns.id, root: ask.id, text: "v1", input_refs: [ask.id, o1.id, o2.id, o3.id, o4.id], uses: [o1.id] })
+    const outcome = mk("outcome", "person", { r: 1, input_refs: [ask.id, ans.id] })
+    rows.push(sProj, proj, sRun, o1, o2, o3, o4, sAns, ans, outcome)
+
+    const [pRunWide, pProj] = foldFrom(rows, [String(sRun.cell), String(sProj.cell)], 1e9, 1e9)
+    expect(pRunWide!.alpha).toBeCloseTo(1.8, 6)
+    expect(pRunWide!.beta).toBe(1)
+    expect(pProj!.beta).toBe(1)
+
+    // run/tpl-wide context grade recorded for differentiating tokens
+    const [ctxStar, ctxTok] = foldFrom(rows, ["context|run/tpl-wide|*", "context|run/tpl-wide|world_changed"], 1e9, 1e9)
+    expect(ctxStar!.from).toBe("cell")
+    expect(ctxStar!.alpha).toBeGreaterThan(1.5)
+    expect(ctxTok!.from).toBe("cell")
+    expect(ctxTok!.alpha).toBeGreaterThan(1.5)
+
+    // Composed template_ref parent passes earned() under offer_at: 2 by expanding child leaf call shapes
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const dir = mkdtempSync(join(tmpdir(), "records-comp-"))
+    const prevEnv = { ...process.env }
+    Object.assign(process.env, {
+      RECORDS_DATA_DIR: dir,
+      RECORDS_VESSEL_ID: process.env.RECORDS_VESSEL_ID ?? "records-test",
+      RECORDS_PORT: process.env.RECORDS_PORT ?? "1",
+      DISCOVERY_URL: process.env.DISCOVERY_URL ?? "http://discovery.test",
+      RECORDS_ENDPOINT: process.env.RECORDS_ENDPOINT ?? "http://records.test",
+      IDENTITY_VESSEL_URL: process.env.IDENTITY_VESSEL_URL ?? "http://identity.test",
+      METABOB_API_KEY: process.env.METABOB_API_KEY ?? "k-test",
+    })
+    try {
+      const store = await import(`../src/store.ts?comp=${Date.now()}`)
+      store.write({ shape: "credits", target: "activity_template", offer_at: 2 }, "owner", "owner")
+      const runEp = (idx: number) => {
+        const a = store.write({ shape: "world_changed", what: `ep-${idx}` }, "u1", "person").body as Row
+        const s = store.write({ shape: "selection", arm: "treated", root: a.id, a: "run/ephemeral", cell: "run/ephemeral|world_changed", pool_refs: [a.id] }, "walk-vessel", "walk").body as Row
+        store.write({ shape: "hop", phase: "started", kind: "run", call_id: `c1-${idx}`, selection_ref: s.id, pointer_type: "record_read" }, "walk-vessel", "walk")
+        store.write({ shape: "hop", phase: "ended", kind: "run", call_id: `c1-${idx}`, selection_ref: s.id, output: { shape: "recordReadResult" } }, "walk-vessel", "walk")
+        store.write({ shape: "hop", phase: "started", kind: "run", call_id: `c2-${idx}`, selection_ref: s.id, pointer_type: "target_inspect" }, "walk-vessel", "walk")
+        store.write({ shape: "hop", phase: "ended", kind: "run", call_id: `c2-${idx}`, selection_ref: s.id, output: { shape: "targetDescriptor" } }, "walk-vessel", "walk")
+        const ans = store.write({ shape: "answer", root: a.id, selection_ref: s.id, text: "ok", input_refs: [a.id] }, "d1", "described").body as Row
+        store.write({ shape: "outcome", r: 1, input_refs: [a.id, ans.id] }, "u1", "person")
+        return { a, s }
+      }
+      const ep1 = runEp(1), ep2 = runEp(2)
+      const child = store.write({ shape: "activity_template", selection_ref: ep1.s.id, root: ep1.a.id, input_refs: [ep1.a.id, ep2.a.id], sig: { in: ["world_changed"], out: ["recordReadResult"] }, calls: [{ shape: "record_read", pointer: { shape: "rhythm" } }] }, "walk-vessel", "walk").body as Row
+      const parent = store.write({ shape: "activity_template", selection_ref: ep2.s.id, root: ep2.a.id, input_refs: [ep1.a.id, ep2.a.id], sig: { in: ["world_changed"], out: ["recordReadResult", "targetDescriptor"] }, calls: [{ shape: "activity_template", pointer: { template_ref: child.id } }, { shape: "target_inspect", pointer: { url: "http://127.0.0.1:8520/health" } }] }, "walk-vessel", "walk").body as Row
+      const ep = store.serveRead({ episode: "walk-vessel", roots: "all" }) as { shared: Row[] }
+      expect(ep.shared.some((r) => r.id === parent.id)).toBe(true)
+    } finally {
+      for (const k of ["RECORDS_DATA_DIR", "RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "IDENTITY_VESSEL_URL", "METABOB_API_KEY"]) {
+        if (prevEnv[k] === undefined) delete process.env[k]
+        else process.env[k] = prevEnv[k]
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

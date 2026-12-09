@@ -85,33 +85,6 @@ describe("Wave 10B — root: posteriors, clean abstention, template quarantine &
     expect(posts[3].beta).toBe(5)
   })
 
-  test("[MUST-FAIL] clean abstention: request { none } after change_wanted { wanted: false } is NOT debited as none|<sel>", () => {
-    const { rows, add } = mkRows()
-    const g1 = add("gap", "detector", { gap_id: "g-unwanted", status: "open", category: "walk_failure" })
-    const sCw = add("selection", "walk", { arm: "treated", a: "produce/change_wanted/unscoped", cell: "produce/change_wanted/unscoped|asker:detector", root: g1.id, pool_refs: [g1.id] })
-    add("change_wanted", "described", { wanted: false, repo: null, why: "no code fix needed", root: g1.id, input_refs: [g1.id], selection_ref: sCw.id })
-    const sReq1 = add("selection", "walk", { arm: "treated", a: "produce/request/gap", cell: "produce/request/gap|asker:detector", root: g1.id, pool_refs: [g1.id] })
-    add("request", "described", { none: "gap judged wanted: false", root: g1.id, selection_ref: sReq1.id })
-
-    // Second gap WITH wanted: true must still debit premature `request { none }`
-    const g2 = add("gap", "detector", { gap_id: "g-wanted", status: "open", category: "walk_failure" })
-    const sCw2 = add("selection", "walk", { arm: "treated", a: "produce/change_wanted/unscoped", cell: "produce/change_wanted/unscoped|asker:detector", root: g2.id, pool_refs: [g2.id] })
-    add("change_wanted", "described", { wanted: true, repo: "walk-vessel", what: "fix bug", root: g2.id, input_refs: [g2.id], selection_ref: sCw2.id })
-    const sReq2 = add("selection", "walk", { arm: "treated", a: "produce/request/gap", cell: "produce/request/gap|asker:detector", root: g2.id, pool_refs: [g2.id] })
-    add("request", "described", { none: "gave up anyway", root: g2.id, selection_ref: sReq2.id })
-
-    // Reopened Episode 2 of g-unwanted (after Episode 1 closed) MUST NOT inherit Episode 1's wanted: false
-    add("gap", "detector", { gap_id: "g-unwanted", status: "closed", category: "walk_failure" })
-    const g1Reopened = add("gap", "detector", { gap_id: "g-unwanted", status: "open", category: "walk_failure" })
-    const sReqReopened = add("selection", "walk", { arm: "treated", a: "produce/request/gap", cell: "produce/request/gap|asker:detector", root: g1Reopened.id, pool_refs: [g1Reopened.id] })
-    add("request", "described", { none: "abandoned reopened episode", root: g1Reopened.id, selection_ref: sReqReopened.id })
-
-    const mfs = F.fresh.moveFailures(rows, rows.length, rows.length)
-    expect(mfs.some((m) => m.key === `none|${sReq1.id}`)).toBe(false)
-    expect(mfs.some((m) => m.key === `none|${sReq2.id}`)).toBe(true)
-    expect(mfs.some((m) => m.key === `none|${sReqReopened.id}`)).toBe(true)
-  })
-
   test("[MUST-FAIL] store.episodes enforces retired exclusion, fresh cap, dedup, and negative-lift retirement", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rec-w10-store-"))
     const keys = ["RECORDS_VESSEL_ID", "RECORDS_PORT", "DISCOVERY_URL", "RECORDS_ENDPOINT", "RECORDS_DATA_DIR", "IDENTITY_VESSEL_URL", "METABOB_API_KEY"] as const

@@ -127,28 +127,6 @@ describe("Wave 9A — leafOnly isolation & premature request { none } debit", ()
     expect(pOtherContext).toEqual({ cell: "produce/request/ch1|gap,did:git_commit,asker:detector,age:5", alpha: 1, beta: 1, from: "none" })
     expect(pKind).toEqual({ cell: "produce/due/ch1|gap,asker:detector,age:5", alpha: 1, beta: 1, from: "none" })
   })
-
-  test("[MUST-FAIL] premature request { none } on an open actionable gap is debited, while held or closed gaps are not", () => {
-    const { rows, add } = mkRows()
-    const gOpen = add("gap", "detector", { gap_id: "g-open", status: "open", category: "failing_test" })
-    const sAbandon = add("selection", "walk", { arm: "treated", root: gOpen.id, a: "produce/request/ch1", cell: "produce/request/ch1|gap,asker:detector" })
-    add("request", "described", { selection_ref: sAbandon.id, input_refs: [gOpen.id], none: "cannot act" })
-
-    const gHeld = add("gap", "detector", { gap_id: "g-held", status: "open", walkable: false })
-    const sHeld = add("selection", "walk", { arm: "treated", root: gHeld.id, a: "produce/request/ch1", cell: "produce/request/ch1|held" })
-    add("request", "described", { selection_ref: sHeld.id, input_refs: [gHeld.id], none: "not walkable" })
-
-    const gClosed = add("gap", "detector", { gap_id: "g-done", status: "open" })
-    add("gap", "detector", { gap_id: "g-done", status: "closed" })
-    const sClosed = add("selection", "walk", { arm: "treated", root: gClosed.id, a: "produce/request/ch1", cell: "produce/request/ch1|closed" })
-    add("request", "described", { selection_ref: sClosed.id, input_refs: [gClosed.id], none: "already closed" })
-
-    const head = rows[rows.length - 1]!.seq
-    const fails = F.moveFailures(rows, head, head)
-    expect(fails.map((k) => k.key)).toEqual([`none|${sAbandon.id}`])
-    const [pAbandon] = F.foldFrom(rows, ["produce/request/ch1|gap,asker:detector"], head, head)
-    expect(pAbandon).toEqual({ cell: "produce/request/ch1|gap,asker:detector", alpha: 1, beta: 2, from: "cell" })
-  })
 })
 
 describe("Wave 9A — D4 owner repository filter on openGaps", () => {

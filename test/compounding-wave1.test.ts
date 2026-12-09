@@ -290,12 +290,12 @@ describe("Wave 1 — autonomous earned(), 1-selection post-close window, and ope
     }, desc)
     expect(descRes.status).toBe(200)
 
-    // While ask is still open (unverified): hidden from record_read & shared(w), visible only with stored: true
+    // Coined open-topology descriptors take effect immediately in both record_read and shared(w)
     const schemasBefore = (await r.call(NODE_KEY, { type: "record_read", shape: "shape_schema" })) as Array<{ id: string }>
-    expect(schemasBefore.map((x) => x.id)).not.toContain(schRes.body.id)
+    expect(schemasBefore.map((x) => x.id)).toContain(schRes.body.id)
     const descsBefore = (await r.call(NODE_KEY, { type: "record_read", shape: "shape_description" })) as Array<{ id: string }>
-    expect(descsBefore.map((x) => x.id)).not.toContain(descRes.body.id)
-    expect((await r.episodes()).shared.map((x) => x.id)).not.toContain(schRes.body.id)
+    expect(descsBefore.map((x) => x.id)).toContain(descRes.body.id)
+    expect((await r.episodes()).shared.map((x) => x.id)).toContain(schRes.body.id)
     const storedSchemas = (await r.call(NODE_KEY, { type: "record_read", shape: "shape_schema", stored: true })) as Array<{ id: string }>
     expect(storedSchemas.map((x) => x.id)).toContain(schRes.body.id)
 

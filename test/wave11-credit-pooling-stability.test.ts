@@ -25,24 +25,7 @@ const row = (shape: string, role: string, rest: Record<string, unknown> = {}, tO
   } as unknown as Row
 }
 
-describe("Wave 11D: w_use_win, gapObservations, verdict calibration, stability, and transport exclusion", () => {
-  test("[MUST-FAIL] unconsumed-superseded debit charges a replaced unconsumed described row without inflating consumed outputs", () => {
-    seq = 0
-    const credits = row("credits", "owner", {
-      target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5,
-    })
-    const gap = row("gap", "detector", { gap_id: "g-use", status: "open" })
-    const s1 = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/draft/ch1", cell: "produce/draft|asker:detector,age:0", input_refs: [gap.id] })
-    const d1 = row("draft", "described", { selection_ref: s1.id, root: gap.id, input_refs: [gap.id] })
-    const s2 = row("selection", "walk", { arm: "treated", root: gap.id, a: "produce/draft/ch2", cell: "produce/draft/ch2|asker:detector,age:0", input_refs: [gap.id] })
-    const d2 = row("draft", "described", { selection_ref: s2.id, root: gap.id, input_refs: [gap.id] })
-    const all = [credits, gap, s1, d1, s2, d2]
-    const [pSuperseded, pLatest] = foldFrom(all, [String(s1.cell), String(s2.cell)], seq, seq)
-    expect(pSuperseded.alpha).toBe(1)
-    expect(pSuperseded.beta).toBe(1.5)
-    expect(pLatest.beta).toBe(1)
-  })
-
+describe("Wave 11D: gapObservations, verdict calibration, stability, and transport exclusion", () => {
   test("[MUST-FAIL] counterfactual gapObservations originates w_close credit along reached(), calibrates land_verdict, debits B4 repeats, and populates tally", () => {
     seq = 0
     const credits = row("credits", "owner", {

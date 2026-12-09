@@ -2,7 +2,7 @@
 import { type Who, authenticate, ownOrg } from "./auth"
 import { DISCOVERY_URL, KEY, PORT, VESSEL_ID } from "./config"
 import { costed } from "./cost"
-import { SERVED_BY_MS, SUMMARY_ANSWERS, SUMMARY_DESCRIPTION, SUMMARY_INPUTS, serveSummary, unheld } from "./summary"
+import { POSTERIOR_DESCRIPTION, POSTERIOR_INPUTS, READ_DESCRIPTION, READ_INPUTS, SERVED_BY_MS, SUMMARY_DESCRIPTION, SUMMARY_INPUTS, serveSummary, unheld } from "./summary"
 import { foldFrom, tally } from "./fold"
 import { beat, register } from "./heartbeat"
 import { DISCOVERY_RESOLVE, HEALTH, SERVE } from "./routes"
@@ -57,7 +57,7 @@ const HANDLERS = new Map<string, Handler>([
   [RECORD_WAIT_EXACT, async (p) => answer(200, await waitExact(p.shapes, Number(p.after_seq), p.where))],
   [RECORD_LAPSED, async (p) => p.deadline_shape === undefined || p.answer_shape === undefined ? fail(400, RECORD_LAPSED) : answer(200, costed(RECORD_LAPSED, p, () => lapsed(String(p.deadline_shape), String(p.answer_shape), Date.now(), Array.isArray(p.asks) ? p.asks.map(String) : undefined)))],
   [RECORD_SUMMARY, async (p, who) => answer(200, await unheld(costed(RECORD_SUMMARY, p, () => serveSummary(rows, p as Record<string, unknown>)), who.self ? producersOf : undefined))],
-  [POSTERIOR, async (p) => { const at = lastSeq(), opts = p.psi === true ? { psi: true } : undefined; return answer(200, costed(POSTERIOR, { as_of_seq: p.as_of_seq, cells: [p.cells ?? []].flat().length }, () => ({ at_seq: at, posts: foldFrom(rows, p.cells ?? [], Number(p.as_of_seq), at, opts), grades: tally(rows, Number(p.as_of_seq), at) }))) }],
+  [POSTERIOR, async (p) => { const at = lastSeq(), asOf = p.as_of_seq === undefined ? at : Number(p.as_of_seq), opts = p.psi === true ? { psi: true } : undefined; return answer(200, costed(POSTERIOR, { as_of_seq: asOf, cells: [p.cells ?? []].flat().length }, () => ({ at_seq: at, posts: foldFrom(rows, p.cells ?? [], asOf, at, opts), grades: tally(rows, asOf, at) }))) }],
 ])
 const handle = async (req: Request): Promise<Response> => {
   const body = (await req.json().catch(() => undefined)) as { impulse?: { pointer?: Pointer } } | undefined
@@ -68,6 +68,8 @@ const handle = async (req: Request): Promise<Response> => {
 }
 Bun.serve({ port: PORT, idleTimeout: 0, routes: { [SERVE]: { POST: handle }, [HEALTH]: { GET: () => Response.json({ vessel: VESSEL_ID }) } }, fetch: () => fail(404, ""), error: onServeError })
 await register([RECORD_WRITE, RECORD_READ, RECORD_WAIT, RECORD_WAIT_EXACT, RECORD_LAPSED, POSTERIOR, RECORD_SUMMARY], {
-  shape_inputs: { [RECORD_SUMMARY]: SUMMARY_INPUTS }, shape_descriptions: { [RECORD_SUMMARY]: SUMMARY_DESCRIPTION }, shape_answers: { [RECORD_SUMMARY]: SUMMARY_ANSWERS },
+  shape_inputs: { [RECORD_SUMMARY]: SUMMARY_INPUTS, [RECORD_READ]: READ_INPUTS, [POSTERIOR]: POSTERIOR_INPUTS },
+  shape_descriptions: { [RECORD_SUMMARY]: SUMMARY_DESCRIPTION, [RECORD_READ]: READ_DESCRIPTION, [POSTERIOR]: POSTERIOR_DESCRIPTION },
+  shape_answers: { [RECORD_SUMMARY]: "recordSummary", [RECORD_READ]: "recordReadResult", [POSTERIOR]: "posteriorResult" },
 })
 await beat()

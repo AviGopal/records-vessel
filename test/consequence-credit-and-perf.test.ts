@@ -240,9 +240,9 @@ describe("Hardening — expanded CONSTITUTIONAL_TARGETS & latest_by prefilter", 
     const unverifiedRes = await r.writeRaw(NODE_KEY, { shape: "shape_schema", target: "foo_plan", inputs: ["world_changed"], version: 2, selection_ref: sel.id, input_refs: [a.id] }, desc)
     expect(unverifiedRes.status).toBe(200)
 
-    // latest_by: "target" MUST return the owner/verified row (version 1), NOT drop foo_plan due to shadowing
+    // Open descriptors take effect immediately: latest_by: "target" returns the newest coined row
     const latestVisible = (await r.call(NODE_KEY, { type: "record_read", shape: "shape_schema", latest_by: "target" })) as Array<{ id: string; target?: string }>
-    expect(latestVisible.find((x) => x.target === "foo_plan")?.id).toBe(ownerSch.id)
+    expect(latestVisible.find((x) => x.target === "foo_plan")?.id).toBe(unverifiedRes.body.id)
 
     // stored: true MUST still return the raw latest stored row (unverified version 2)
     const latestStored = (await r.call(NODE_KEY, { type: "record_read", shape: "shape_schema", latest_by: "target", stored: true })) as Array<{ id: string; target?: string }>
