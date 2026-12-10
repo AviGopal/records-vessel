@@ -149,4 +149,43 @@ describe("realignment invariants in records-vessel", () => {
     expect(ids).toContain(parent.id)
     expect(ids).toContain(child.id)
   })
+
+  test("[MUST-FAIL] shared caps described shape_schemas at 8 per primary input shape (preferring proven over fresh) and preserves waitWalk exactness", async () => {
+    const { NODE_KEY, PERSON_KEY, call, write } = await fresh()
+    const owner = { writer: "owner", role: "owner" }
+    const walk = { writer: "walk-vessel", role: "walk" }
+    const desc = { writer: "described-shape-vessel", role: "described" }
+
+    await write(NODE_KEY, { shape: "arm", vessel_id: "walk-vessel", arm: "treated", as_of_seq: 9007199254740991, input_refs: [] }, owner)
+    await write(NODE_KEY, { shape: "credits", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, input_refs: [] }, owner)
+    const ask = await write(PERSON_KEY, { shape: "world_changed", what: "schema cap" })
+    const sel = await write(NODE_KEY, { shape: "selection", arm: "treated", root: ask.id, a: "produce/shape_schema/open/ch1", cell: "produce/shape_schema/open/ch1|world_changed", pool_refs: [ask.id], input_refs: [ask.id] }, walk)
+
+    // Write 12 described schemas on world_changed; make the earliest one (proven_0) proven via a winning episode consuming it
+    const sProven = await write(NODE_KEY, { shape: "shape_schema", target: "proven_0", description: "proven", inputs: ["world_changed"], schema: { type: "object" }, selection_ref: sel.id, input_refs: [ask.id] }, desc)
+    for (let i = 0; i < 11; i++) {
+      await write(NODE_KEY, { shape: "shape_schema", target: `fresh_${String(i).padStart(2, "0")}`, description: `fresh ${i}`, inputs: ["world_changed"], schema: { type: "object" }, selection_ref: sel.id, input_refs: [ask.id] }, desc)
+    }
+    const pSel = await write(NODE_KEY, { shape: "selection", arm: "treated", root: ask.id, a: "produce/interpolate/world_changed/ch1", cell: "produce/interpolate/world_changed/ch1|world_changed", pool_refs: [ask.id], input_refs: [ask.id] }, walk)
+    const pRow = await write(NODE_KEY, { shape: "proven_0", v: "ok", root: ask.id, selection_ref: pSel.id, input_refs: [ask.id] }, desc)
+    const aSel = await write(NODE_KEY, { shape: "selection", arm: "treated", root: ask.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed", pool_refs: [ask.id], input_refs: [ask.id, pRow.id] }, walk)
+    const ans = await write(NODE_KEY, { shape: "answer", text: "done", root: ask.id, selection_ref: aSel.id, input_refs: [ask.id, pRow.id], uses: [pRow.id] }, desc)
+    await write(PERSON_KEY, { shape: "outcome", r: 1, input_refs: [ans.id] })
+
+    const ep1 = await call(NODE_KEY, { type: "record_read", episode: "walk-vessel", roots: "all" })
+    const descSchemas = ep1.shared.filter((r: any) => r.shape === "shape_schema" && r.role === "described")
+    expect(descSchemas.length).toBe(8)
+    expect(descSchemas.some((r: any) => r.id === sProven.id)).toBe(true)
+
+    // waitWalk exactness: an unadmitted open-root walk template still enters shared once consumedByOther
+    const openAsk = await write(PERSON_KEY, { shape: "world_changed", what: "open waitWalk" })
+    const sOpen = await write(NODE_KEY, { shape: "selection", arm: "treated", root: openAsk.id, a: "call/fs_read", cell: "call/fs_read|world_changed", pool_refs: [openAsk.id], input_refs: [openAsk.id] }, walk)
+    const openOut = await write(NODE_KEY, { shape: "fileContent", content: "ok", root: openAsk.id, selection_ref: sOpen.id, input_refs: [openAsk.id] }, walk)
+    const tplOpen = await write(NODE_KEY, { shape: "activity_template", selection_ref: sOpen.id, root: openAsk.id, input_refs: [openOut.id], sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "fs_read", pointer: { path: "README.md" } }] }, walk)
+    const epBefore = await call(NODE_KEY, { type: "record_read", episode: "walk-vessel", roots: "all" })
+    expect(epBefore.shared.some((r: any) => r.id === tplOpen.id)).toBe(false)
+    await write(NODE_KEY, { shape: "selection", arm: "treated", root: openAsk.id, a: "call/bounded_shell", cell: "call/bounded_shell|world_changed", pool_refs: [openAsk.id], input_refs: [openAsk.id, openOut.id] }, walk)
+    const epAfter = await call(NODE_KEY, { type: "record_read", episode: "walk-vessel", roots: "all" })
+    expect(epAfter.shared.some((r: any) => r.id === tplOpen.id)).toBe(true)
+  })
 })
