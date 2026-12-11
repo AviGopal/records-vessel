@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { DATA_DIR } from "./config"
 import { rowsIn } from "./rows-file"
-import { CONSTITUTIONAL_TARGETS, deadlineAsks, declaredAsks, exogenous, isAsk, isDeadline, OWNER_SHAPES } from "./asks"
+import { deadlineAsks, declaredAsks, exogenous, isAsk, isDeadline, isValidOpenSchema, OWNER_SHAPES, RESERVED_OPEN_TARGETS } from "./asks"
 import { LAPSE, allSchemaOwnStats, allTemplateOwnStats, blames, computeStability, consumptionInfoAt, gapObservations, grades, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing } from "./fold"
 import { ACTIVITY_TEMPLATE, ARM, ASK_STATE, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OUTCOME, OWNER, PERSON, PERSON_WAIT, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WAIT_BOUND, WALK } from "./shapes"
 
@@ -37,7 +37,7 @@ export const write = (body: Record<string, unknown>, writer: string, role: strin
   if (shape === STABILITY) return bad(400, `${STABILITY}: derived by records, never written`)
   if (shape === GAP_OBSERVATION && role !== WALK && !(role === DETECTOR && typeof body.verified_selection_ref === "string" && body.verified_selection_ref !== "")) return bad(403, `${GAP_OBSERVATION}: recorded only by the walk or verified detector`)
   if (OWNER_SHAPES.has(shape)) {
-    const openTopology = role === DESCRIBED && ((body.shape === SHAPE_SCHEMA && typeof body.target === "string" && body.target.trim() !== "" && !CONSTITUTIONAL_TARGETS.has(body.target.trim()) && body.ask !== true && ![body.inputs ?? []].flat().some((e) => typeof e === "object" && e !== null && (e as { ask?: unknown }).ask === true)) || (body.shape === SHAPE_DESCRIPTION && typeof body.of === "string" && body.of.trim() !== "" && !CONSTITUTIONAL_TARGETS.has(body.of.trim())))
+    const openTopology = role === DESCRIBED && ((body.shape === SHAPE_SCHEMA && isValidOpenSchema(body)) || (body.shape === SHAPE_DESCRIPTION && typeof body.of === "string" && body.of.trim() !== "" && !RESERVED_OPEN_TARGETS.has(body.of.trim())))
     if (role !== OWNER && !openTopology) return bad(403, role)
   }
   if (role === DESCRIBED && !liveOf(rows).sels.has(String(body.selection_ref))) return bad(403, role)
@@ -318,7 +318,7 @@ const shared = (w: string): Row[] => {
   const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape)), out: Row[] = []
   for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
   const latestDescSchemas = new Map<string, Row>(), supersededTargets = new Set<string>()
-  for (const r of lv.byShape.get(SHAPE_SCHEMA) ?? []) if (r.role === DESCRIBED && r.seq <= asOf) { const key = `${String(r.target ?? "")}|${String(r.variant ?? "")}`, prev = latestDescSchemas.get(key); if (prev === undefined || r.seq > prev.seq) latestDescSchemas.set(key, r) }
+  for (const r of lv.byShape.get(SHAPE_SCHEMA) ?? []) if (r.role === DESCRIBED && r.seq <= asOf && isValidOpenSchema(r)) { const key = `${String(r.target ?? "")}|${String(r.variant ?? "")}`, prev = latestDescSchemas.get(key); if (prev === undefined || r.seq > prev.seq) latestDescSchemas.set(key, r) }
   for (const r of latestDescSchemas.values()) if (r.retired !== true) for (const sup of [r.supersedes ?? []].flat()) if (typeof sup === "string" && sup.trim() !== "") supersededTargets.add(sup.trim())
   const schemaStats = latestDescSchemas.size > 0 ? allSchemaOwnStats(rows, asOf, seq) : new Map(), pIn = (r: Row): string => { const f = [r.inputs ?? []].flat()[0]; return typeof f === "string" ? f : typeof (f as { shape?: unknown } | null)?.shape === "string" ? String((f as { shape: string }).shape) : "" }
   const keptSch = [...latestDescSchemas.values()].filter((r) => { const t = String(r.target ?? ""), st = schemaStats.get(t); return r.retired !== true && (t === "" || !supersededTargets.has(t)) && (st === undefined || !isRetiredByNegativeLift(st)) }).sort((a, b) => { const sa = schemaStats.get(String(a.target ?? "")), sb = schemaStats.get(String(b.target ?? "")); return (Number((sb?.alpha ?? 1) > 1) - Number((sa?.alpha ?? 1) > 1)) || ((sb?.rate ?? 0.5) - (sa?.rate ?? 0.5)) || (b.seq - a.seq) })
@@ -387,7 +387,7 @@ const deriveAskStates = (): Row[] => {
   const open = new Set(asks.map((r) => r.id)), sels = rows.filter((r) => r.shape === SELECTION && open.has(String(r.root))), picked = new Set(sels.map((r) => String(r.root)))
   const working = new Map<string, Array<{ pointer_type: string; call_id: string }>>()
   for (const w of new Set(sels.map((r) => String(r.writer)))) for (const c of callsOf(w, () => true)) if (c.state === "started") into(working, c.root, { pointer_type: c.type, call_id: c.call_id })
-  const evidence = new Set([outcomeSchemaOf(rows)?.evidence ?? []].flat().map((e) => typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined).filter((x): x is string => typeof x === "string"))
+  const oSch = outcomeSchemaOf(rows), evidence = new Set(oSch ? [oSch.evidence ?? []].flat().map((e) => typeof e === "object" && e !== null ? (e as { shape?: unknown }).shape : undefined).filter((x): x is string => typeof x === "string") : ["answer"])
   const rooted = (x: unknown): x is string => typeof x === "string" && x !== "", selById = new Map(rows.filter((r) => r.shape === SELECTION).map((r) => [r.id, r])), ownRoot = (r: Row) => rooted(r.root) ? r.root : [selById.get(String(r.selection_ref))?.root].find(rooted)
   const answered = new Map<string, string>(), news = new Map<string, Row>()
   const note = (root: string, r: Row | undefined): void => { if (r === undefined || !open.has(root)) return; const n = news.get(root); if (n === undefined || r.seq > n.seq) news.set(root, r) }

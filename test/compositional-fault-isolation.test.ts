@@ -263,6 +263,8 @@ describe("Compositional fault isolation & per-schema confidence lifecycle", () =
 
     add("arm", "owner", { vessel_id: "walk-vessel", arm: "treated", as_of_seq: 999999 })
     add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5, w_use_win: 0.2, prior_count: 4 })
+    add("shape_schema", "owner", { target: "outcome", variant: "", retired: true, description: "Retired bootstrap schema.", schema: { type: "object" }, inputs: [{ shape: "owner_template_seed" }] })
+    expect(F.outcomeSchemaOf(rows)).toBeUndefined()
     const chFast = add("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "fast" } }] })
     const chSlow = add("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "slow" } }] })
     const sCoin = add("selection", "walk", { arm: "treated", a: `produce/shape_schema/open/${chFast.id}`, cell: `produce/shape_schema/open/${chFast.id}|gap`, pool_refs: [] })
@@ -339,5 +341,44 @@ describe("Compositional fault isolation & per-schema confidence lifecycle", () =
     expect(pDecl!.alpha).toBe(1)
     expect(pDecl!.beta).toBe(1)
     expect(pDecl!.ms).toBe(135000)
+  })
+
+  test("[MUST-FAIL] isValidOpenSchema rejects invalid legacy targets/inputs and r=0 / post-grace unconsumed schemas retire via negative lift", async () => {
+    const { isValidOpenSchema } = await import("../src/asks")
+    const F = await import("../src/fold")
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "llm_completion", inputs: ["world_changed"] })).toBe(false)
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "hop_execution_lane", inputs: ["hop"] })).toBe(false)
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "selection_strand_digest", inputs: ["selection"] })).toBe(false)
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "unscoped_triage", inputs: [{ shape: "gap" }] })).toBe(false)
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "hex_lane", inputs: ["6aa83b8971f493d126807fb2613e0c9b926320b55a67e6d85e39761e10fbb2bf"] })).toBe(false)
+    expect(isValidOpenSchema({ shape: "shape_schema", target: "dead_end_proj", inputs: ["world_changed"] })).toBe(true)
+
+    let seq = 0
+    const rows: any[] = []
+    const add = (shape: string, role: string, extra: Record<string, unknown> = {}) => {
+      const r = { shape, id: `de-${++seq}`, seq, t: new Date(1_700_000_000_000 + seq * 1000).toISOString(), writer: role === "person" ? "kid-p" : role === "walk" ? "walk-vessel" : "owner", role, input_refs: [], ...extra }
+      rows.push(r)
+      return r
+    }
+    add("arm", "owner", { vessel_id: "walk-vessel", arm: "treated", as_of_seq: 999999 })
+    add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5, w_use_win: 0.2, prior_count: 4 })
+    add("shape_schema", "owner", { target: "outcome", variant: "", retired: true, description: "Retired bootstrap schema.", schema: { type: "object" }, inputs: [{ shape: "owner_template_seed" }] })
+    expect(F.outcomeSchemaOf(rows)).toBeUndefined()
+    const ch = add("channel", "owner", { calls: [{ pointer: { type: "llm_completion", model: "m1" } }] })
+    const sCoin = add("selection", "walk", { arm: "treated", a: `produce/shape_schema/open/${ch.id}`, cell: `produce/shape_schema/open/${ch.id}|gap`, pool_refs: [] })
+    add("shape_schema", "described", { target: "dead_end_proj", selection_ref: sCoin.id, inputs: ["world_changed"], schema: { type: "object", properties: { k: { type: "string" } } } })
+    for (let i = 0; i < 8; i++) {
+      const w = add("world_changed", "person", { what: `bad ${i}` })
+      const sInt = add("selection", "walk", { arm: "treated", root: w.id, a: `produce/interpolate/world_changed/${ch.id}`, cell: `produce/interpolate/world_changed/${ch.id}|world_changed,asker:person`, pool_refs: [w.id] })
+      add("dead_end_proj", "described", { root: w.id, selection_ref: sInt.id, k: "unused", input_refs: [w.id] })
+      const sAns = add("selection", "walk", { arm: "treated", root: w.id, a: `produce/answer/${ch.id}`, cell: `produce/answer/${ch.id}|world_changed,asker:person`, pool_refs: [w.id] })
+      const ans = add("answer", "described", { root: w.id, selection_ref: sAns.id, text: "wrong", input_refs: [w.id] })
+      add("outcome", "person", { r: 0, input_refs: [w.id, ans.id] })
+    }
+    const stat = F.allSchemaOwnStats(rows, seq, seq).get("dead_end_proj")
+    expect(stat).toBeDefined()
+    expect(stat!.n).toBeGreaterThanOrEqual(6)
+    const tot = stat!.alpha + stat!.beta, p = stat!.alpha / tot
+    expect(p + 1.28155 * Math.sqrt((p * (1 - p)) / (tot + 1)) < 0.40).toBe(true)
   })
 })

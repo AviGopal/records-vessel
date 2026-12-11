@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, INFRA_WINDOW, OPERATOR, OUTCOME, OWNER, PERSON, PERSON_WAIT, PRIOR, SELECTION, SHAPE_SCHEMA, STABILITY, TREATED, WALK } from "./shapes"
-import { deadlineAsks, declaredAsks, isAsk, isDeadline } from "./asks"
+import { deadlineAsks, declaredAsks, isAsk, isDeadline, isValidOpenSchema } from "./asks"
 import type { Row } from "./store"
 export type Post = { cell: string; alpha: number; beta: number }
 export type PsiMap = Record<string, number>
@@ -62,7 +62,7 @@ const ingestRow = (s: LiveIndex, r: Row): void => {
     if (r.shape === HOP) pushTo(s.hopsBySel, r.selection_ref, r)
     else if (r.shape === FAILURE) pushTo(s.failuresBySel, r.selection_ref, r)
   } else if (r.shape === FAILURE && r.role === WALK) s.rootlessWalkFailures.push(r)
-  if (r.shape === SHAPE_SCHEMA && (r.role === OWNER || r.role === DESCRIBED) && r.retired !== true) { s.consumedCache.clear(); const tgt = String(r.target).trim(), prev = s.inputs.get(String(r.target)) ?? new Set<string>(); for (const inp of [r.inputs ?? []].flat().map(shapeOf)) prev.add(inp); s.inputs.set(String(r.target), prev); if (r.role === DESCRIBED && tgt !== "" && !CONSTITUTIONAL_DESCRIBED.has(tgt)) s.coinedTargets.add(tgt) }
+  if (r.shape === SHAPE_SCHEMA && (r.role === OWNER || r.role === DESCRIBED) && r.retired !== true) { s.consumedCache.clear(); const tgt = String(r.target).trim(), prev = s.inputs.get(String(r.target)) ?? new Set<string>(); for (const inp of [r.inputs ?? []].flat().map(shapeOf)) prev.add(inp); s.inputs.set(String(r.target), prev); if (r.role === DESCRIBED && isValidOpenSchema(r)) s.coinedTargets.add(tgt) }
   if (r.shape === INFRA_WINDOW && r.role === OWNER) { s.infraWin = undefined; s.failedHead = undefined; s.consumedCache.clear() }
   if (r.shape === FAILURE && r.role === WALK) {
     if (r.waits_for === "person") s.personWaits.push(r); if (r.kind !== "skip" || r.unbound !== undefined) s.walkFailures.push(r)
@@ -178,13 +178,13 @@ export const openPersonWaits = (seen: Row[]): Row[] => {
   for (const f of [...lv.personWaits].sort((x, y) => x.seq - y.seq)) { const root = lv.byId.get(String(f.selection_ref))?.root; if (typeof root === "string") latest.set(root, f) }
   return [...latest.entries()].filter(([root]) => waitingAt(root, at)).map(([root, f]) => ({ shape: PERSON_WAIT, id: `${PERSON_WAIT}:${f.id}`, writer: "records", role: "records", root, waits_for: "person", seq: f.seq, t: f.t, selection_ref: f.selection_ref, input_refs: [f.id], tree: typeof f.tree === "string" ? f.tree : null, repo: typeof f.repo === "string" ? f.repo : null }) as Row).sort((x, y) => x.seq - y.seq)
 }
-export const outcomeSchemaOf = (all: Row[], atSeq = Infinity): Row | undefined => { const lv = liveOf(all); return upTo(lv.byShape.get(SHAPE_SCHEMA), atSeq, lv.maxSeq).filter((x) => x.role === OWNER && String(x.target) === OUTCOME && !x.variant).sort((a, b) => a.seq - b.seq).at(-1) }
+export const outcomeSchemaOf = (all: Row[], atSeq = Infinity): Row | undefined => { const lv = liveOf(all), r = upTo(lv.byShape.get(SHAPE_SCHEMA), atSeq, lv.maxSeq).filter((x) => x.role === OWNER && String(x.target) === OUTCOME && !x.variant).sort((a, b) => a.seq - b.seq).at(-1); return r?.retired === true ? undefined : r }
 export const promises = (all: Row[], r: Row | undefined, atSeq = Infinity): boolean => r !== undefined && [outcomeSchemaOf(all, atSeq)?.evidence ?? []].flat().some((e) => typeof e === "object" && e !== null && (e as { shape?: unknown }).shape === r.shape && typeof (e as { deferred_by?: unknown }).deferred_by === "string" && r[(e as { deferred_by: string }).deferred_by] != null)
 const latestOf = (gs: Grade[]): Grade[] => [...new Map(gs.filter((k) => k.ok).map((k) => [k.key, k])).values()]
 const coinedTargetsAt = (lv: LiveIndex, atSeq: number): Set<string> => {
   if (atSeq >= lv.maxSeq) return lv.coinedTargets
   const out = new Set<string>()
-  for (const r of upTo(lv.byShape.get(SHAPE_SCHEMA), atSeq, lv.maxSeq)) if (r.role === DESCRIBED && r.retired !== true && typeof r.target === "string") { const tgt = r.target.trim(); if (tgt !== "" && !CONSTITUTIONAL_DESCRIBED.has(tgt)) out.add(tgt) }
+  for (const r of upTo(lv.byShape.get(SHAPE_SCHEMA), atSeq, lv.maxSeq)) if (r.role === DESCRIBED && isValidOpenSchema(r)) out.add(String(r.target).trim())
   return out
 }
 type ChildTemplateHop = { callId: string; selectionRef: string; templateRef: string; startSeq: number; endSeq?: number; ended: boolean }
@@ -240,19 +240,10 @@ const creditWeights = (
     const x = byId.get(id)
     if (x === undefined || x.shape !== SELECTION || String(x.arm) !== TREATED || failed.has(id)) continue
     bump(cellOf(id), g)
-    if (String(x.a ?? "").startsWith("run/")) {
-      for (const childTid of childTemplates.get(id) ?? []) {
-        bump(`run/${childTid}`, g)
-      }
-    }
-    if (extra?.coinedTargets && extra.coinedTargets.size > 0) {
-      for (const d of made.get(id) ?? []) {
-        const sh = String(d.shape ?? "")
-        if (!extra.coinedTargets.has(sh)) continue
-        if (extra.consumedIds === undefined || extra.consumedIds.has(d.id)) {
-          bump(`schema/${sh}`, g)
-        }
-      }
+    if (String(x.a ?? "").startsWith("run/")) for (const childTid of childTemplates.get(id) ?? []) bump(`run/${childTid}`, g)
+    if (extra?.coinedTargets && extra.coinedTargets.size > 0) for (const d of made.get(id) ?? []) {
+      const sh = String(d.shape ?? "")
+      if (extra.coinedTargets.has(sh) && (origin.r === 0 || extra.consumedIds === undefined || extra.consumedIds.has(d.id))) bump(`schema/${sh}`, g)
     }
   }
   return weights
@@ -451,17 +442,19 @@ export const consumptionInfoAt = (all: Row[], asOf: number, atSeq: number) => co
 const unconsumedSchemasOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const t = travelAt(all, atSeq), w = t?.w_check ?? 0.5; if (!(w > 0)) return EMPTY_GRADES
   const lv = liveOf(all), coinedTargets = coinedTargetsAt(lv, atSeq); if (coinedTargets.size === 0) return EMPTY_GRADES
-  const index = indexAt(all, atSeq), { byId, sels, failed } = index, { consumedIds } = consumptionAt(all, lv, index, asOf, atSeq), lim = Math.min(asOf, atSeq), settledRoots = new Set<string>()
-  for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") settledRoots.add(r); for (const id of refsOfRow(j)) settledRoots.add(id) }
-  for (const k of gapObservations(all, asOf, atSeq)) if (k.by === DETECTOR && k.ok) { settledRoots.add(k.id); const r = sels.get(k.judged)?.root; if (typeof r === "string") settledRoots.add(r) }
+  const index = indexAt(all, atSeq), { byId, sels, failed } = index, { consumedIds } = consumptionAt(all, lv, index, asOf, atSeq), lim = Math.min(asOf, atSeq), settledRoots = new Set<string>(), failedRoots = new Set<string>()
+  for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") { settledRoots.add(r); if (k.r === 0) failedRoots.add(r) }; for (const id of refsOfRow(j)) { settledRoots.add(id); if (k.r === 0) failedRoots.add(id) } }
+  for (const k of gapObservations(all, asOf, atSeq)) if (k.by === DETECTOR && k.ok) { settledRoots.add(k.id); if (k.r === 0) failedRoots.add(k.id); const r = sels.get(k.judged)?.root; if (typeof r === "string") { settledRoots.add(r); if (k.r === 0) failedRoots.add(r) } }
   if (settledRoots.size === 0) return EMPTY_GRADES
   const earliestConsumerSeq = new Map<string, number>(), note = (sh: string, sq: number) => { if (sh !== "" && sq < (earliestConsumerSeq.get(sh) ?? Infinity)) earliestConsumerSeq.set(sh, sq) }
   for (const r of upTo(lv.byShape.get(ACTIVITY_TEMPLATE), lim, lv.maxSeq)) if (r.retired !== true && Array.isArray((r.sig as { in?: unknown } | undefined)?.in)) for (const sh of (r.sig as { in: unknown[] }).in) note(String(sh), r.seq)
   for (const r of upTo(lv.byShape.get(SHAPE_SCHEMA), lim, lv.maxSeq)) if ((r.role === OWNER || r.role === DESCRIBED) && r.retired !== true) for (const inp of [r.inputs ?? []].flat().map(shapeOf)) note(inp, r.seq)
-  const out: Grade[] = []
+  const out: Grade[] = [], seenSettled = new Map<string, number>()
   for (const d of upTo(lv.candDescribed, lim, lv.maxSeq)) {
-    const sh = String(d.shape); if (!coinedTargets.has(sh) || consumedIds.has(d.id) || !((earliestConsumerSeq.get(sh) ?? Infinity) < d.seq)) continue
-    const sid = String(d.selection_ref), s = sels.get(sid); if (s === undefined || s.seq > lim || String(s.arm) !== TREATED || failed.has(sid) || typeof s.root !== "string" || !settledRoots.has(s.root)) continue
+    const sh = String(d.shape), sid = String(d.selection_ref), s = sels.get(sid)
+    if (!coinedTargets.has(sh) || s === undefined || s.seq > lim || String(s.arm) !== TREATED || failed.has(sid) || typeof s.root !== "string" || !settledRoots.has(s.root)) continue
+    const seen = (seenSettled.get(sh) ?? 0) + 1; seenSettled.set(sh, seen)
+    if (consumedIds.has(d.id) || !((earliestConsumerSeq.get(sh) ?? Infinity) < d.seq || failedRoots.has(s.root) || seen > 4)) continue
     const sc = `schema/${sh}`; out.push({ id: d.id, ok: true, r: 0, judged: sid, key: `unconsumed-schema|${d.id}`, cells: new Set([sc]), weights: new Map([[sc, w]]), by: "schema", deadline: false, leafOnly: true })
   }
   return out.length > 0 ? out : EMPTY_GRADES
