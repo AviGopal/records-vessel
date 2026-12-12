@@ -36,7 +36,8 @@ describe("realignment invariants in records-vessel", () => {
     ], 7, 7)
     expect(pFallback!.from).toBe("cell")
     expect(pFallback!.alpha).toBe(2)
-    expect(pPrimary!.from).toBe("kind")
+    expect(pPrimary!.from).toBe("cell")
+    expect(pPrimary!.beta).toBeGreaterThan(1)
   })
 
   test("allTemplateOwnStats tracks untruncated template runs above prior_count cap (n > 4)", () => {

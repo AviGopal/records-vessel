@@ -300,6 +300,21 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
       if (ref !== "" && !admitted.has(ref) && cleanById.has(ref)) { admitted.add(ref); queue.push(ref) }
     }
   }
+  // Prune any parent template whose activity_template step references a missing or unadmitted child template.
+  let pruned = true
+  while (pruned) {
+    pruned = false
+    for (const id of [...admitted]) {
+      const cur = cleanById.get(id)
+      const broken = [cur?.calls ?? []].flat().some((c) => {
+        const o = c as { shape?: unknown; pointer?: { template_ref?: unknown } } | undefined
+        if (o?.shape !== ACTIVITY_TEMPLATE) return false
+        const ref = typeof o.pointer?.template_ref === "string" ? o.pointer.template_ref : ""
+        return ref === "" || !admitted.has(ref)
+      })
+      if (broken) { admitted.delete(id); pruned = true }
+    }
+  }
   return { admitted, freshCount: freshKept.length }
 }
 const rhythmTemplates = (): Set<string> => {
@@ -483,7 +498,7 @@ export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes
   if (q.episode !== undefined) {
     if (q.roots !== "all") return projected(withStanding(episode(q.episode)))
     const all = episodes(q.episode, q.arm === "beside"), thin = omitting(q.omit, q.episode), after = typeof q.after_seq === "number" ? q.after_seq : undefined
-    if (after !== undefined) return { at_seq: lastSeq(), shared: thin(projected(withStanding(all.shared))), roots: all.roots.map((x) => ({ ...x, delta: after > 0, rows: thin(projected(withStanding(after > 0 ? x.rows.filter((r) => r.seq > after) : x.rows))) })) }
+    if (after !== undefined) return { at_seq: lastSeq(), shared: thin(projected(withStanding(all.shared))), roots: all.roots.map((x) => { const sendFull = after <= 0 || x.root.seq > after; return { ...x, delta: !sendFull, rows: thin(projected(withStanding(sendFull ? x.rows : x.rows.filter((r) => r.seq > after)))) } }) }
     return { shared: thin(projected(withStanding(all.shared))), roots: all.roots.map((x) => ({ ...x, rows: thin(projected(withStanding(x.rows))) })) }
   }
   if (q.shape === PERSON_WAIT) { const w = openPersonWaits(rows); return q.limit === undefined ? w : w.slice(-q.limit) }

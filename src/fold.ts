@@ -228,8 +228,8 @@ const creditWeights = (
     const mv = at < 0 ? head : head.slice(0, at)
     const vfx = at < 0 ? "" : head.slice(at)
     const parts = mv.split("/")
-    if (parts.length < 3 || parts[2] === ch2) return cell
-    parts[2] = ch2
+    if (parts.length < 3 || parts[parts.length - 1] === ch2) return cell
+    parts[parts.length - 1] = ch2
     return `${parts.join("/")}${vfx}${rest}`
   }
   const bump = (cell: string, g: number): void => {
@@ -302,7 +302,9 @@ const moveFailuresOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const failures = upTo(lv.walkFailures, Math.min(asOf, atSeq), lv.maxSeq)
   for (const f of failures) {
     if (f.role !== WALK) continue
-    const s = sels.get(String(f.selection_ref)); if (s === undefined || String(s.arm) !== TREATED || s.writer !== f.writer || blamed(f) !== "request" || inInfraWindow(f, windows)) continue
+    const s = sels.get(String(f.selection_ref)); if (s === undefined || String(s.arm) !== TREATED || s.writer !== f.writer || inInfraWindow(f, windows)) continue
+    const deadRemoteTarget = typeof s.vessel_id === "string" && s.vessel_id.includes("@") && typeof f.unserved === "string" && f.unserved !== "" && f.status === 404
+    if (blamed(f) !== "request" && !deadRemoteTarget) continue
     if (String(s.a ?? "").startsWith("produce/") && Array.isArray(f.context_gap) && f.context_gap.length > 0) continue
     const asked = s.from === undefined ? undefined : byId.get(String(s.from)), wrote = asked === undefined ? undefined : sels.get(String(asked.selection_ref)), chose = wrote !== undefined && String(wrote.arm) === TREATED && wrote.writer === f.writer ? wrote : s, a = String(s.a ?? "")
     const leafOnly = typeof s.root === "string" && (wrote !== undefined || a.startsWith("run/")) && (lv.selsByRoot.get(s.root) ?? []).some((x) => x.seq > f.seq && x.seq <= asOf && x.seq <= atSeq && String(x.arm) === TREATED && !failedIds.has(x.id) && x.writer === s.writer && String(x.a ?? "") === a)
@@ -334,6 +336,14 @@ const moveFailuresOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
         }
       }
     }
+  }
+  // Debit the selected primary channel when a described row had to fail over (spend.fallback_from).
+  for (const d of upTo(lv.byRole.get(DESCRIBED), Math.min(asOf, atSeq), lv.maxSeq)) {
+    const fb = (d.spend as { fallback_from?: unknown } | undefined)?.fallback_from
+    if (typeof fb !== "string" || fb === "") continue
+    const s = sels.get(String(d.selection_ref))
+    if (s === undefined || String(s.arm) !== TREATED || typeof s.cell !== "string" || inInfraWindow(d, windows)) continue
+    out.set(`fallback|${s.id}`, { id: `fallback:${d.id}`, ok: true, r: 0, by: WALK, deadline: false, judged: s.id, key: `fallback|${s.id}`, cells: new Set([String(s.cell)]), weights: new Map([[String(s.cell), 0.5]]) })
   }
   for (const f of failures) {
     if (f.role !== WALK || (f.kind !== "skip" && f.kind !== "unbound")) continue
@@ -793,7 +803,6 @@ const computeMsIndex = memo(function computeMsIndexOf(all: Row[], asOf: number, 
   const lim = Math.min(asOf, atSeq), lv = liveOf(all), idx = indexAt(all, atSeq), { sels, made, failed } = idx
   const selDt = (s: Row): number | undefined => {
     if (s.seq > lim || String(s.arm) !== TREATED || failed.has(s.id) || typeof s.cell !== "string" || isIdleCell(s.cell)) return undefined
-    if ((made.get(s.id) ?? []).some((r) => typeof (r.spend as { fallback_from?: unknown } | undefined)?.fallback_from === "string")) return undefined
     let minStart = Infinity, maxEnd = -Infinity
     for (const h of lv.hopsBySel.get(s.id) ?? []) {
       if (h.role !== WALK || h.seq > lim) continue
