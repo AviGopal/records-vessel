@@ -186,6 +186,13 @@ const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, 
   const done = new Set(standing(rows, seq, seq).filter((k) => k.r === 1 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
   for (const r of lv.byRole.get(DETECTOR) ?? []) if (r.r === 1 && [r.input_refs].flat().length > 0) for (const id of [r.input_refs].flat()) done.add(String(id))
   if (okClosures.size > 0) forEachGapEpisode(rows, (_gapId, open, c, isClosed) => { if (!okClosures.has(c.id)) return; for (const id of open) { done.add(id); episodeKey.set(id, open[0]!) }; if (isClosed) { done.add(c.id); episodeKey.set(c.id, open[0]!) } })
+  const rejected = new Set(standing(rows, seq, seq).filter((k) => k.r === 0 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
+  for (const h of lv.endedHops.values()) {
+    const o = h.output as { shape?: unknown; pushed?: unknown } | undefined
+    if (o?.shape !== "gitLand" || o.pushed !== true) continue
+    const sel = lv.sels.get(String(h.selection_ref ?? "")), rid = typeof sel?.root === "string" ? sel.root : ""
+    if (rid !== "" && !rejected.has(rid) && byId.get(rid)?.shape !== GAP) done.add(rid)
+  }
   return { done, episodeKey, byId }
 }
 export const isRetiredByNegativeLift = (stats: { n: number; alpha: number; beta: number }): boolean => { if (stats.n < 6) return false; const tot = stats.alpha + stats.beta, p = stats.alpha / tot; return p + 1.28155 * Math.sqrt((p * (1 - p)) / (tot + 1)) < 0.40 }
@@ -353,7 +360,7 @@ export const wait = (shapes: string[], afterSeq: number, deadline?: number, epis
   return until(() => {
     const after = rows.filter((r) => r.seq > afterSeq), want = new Set(shapes), gaps = after.filter((r) => r.shape === GAP && r.role === DETECTOR), seen = after.filter((r) => r.role === DETECTOR && r.shape !== GAP)
     const shown = episode === undefined || seen.length === 0 ? new Set<string>() : new Set(rootRows(episode, openRoots(episode)).flat().map((r) => r.id))
-    const hits = new Set([...after.filter((r) => want.has(r.shape)), ...exogenous(after), ...gaps, ...seen.filter((r) => shown.has(r.id))].map((r) => r.id))
+    const hits = new Set([...after.filter((r) => want.has(r.shape) || isAsk(r, askShapes())), ...exogenous(after), ...gaps, ...seen.filter((r) => shown.has(r.id))].map((r) => r.id))
     return after.filter((r) => hits.has(r.id))
   }, bound === undefined ? deadline : Math.min(deadline ?? Infinity, Date.now() + bound))
 }

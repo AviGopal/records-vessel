@@ -18,7 +18,7 @@ type MsState = { len: number; channelIds: Set<string>; dtBySel: Map<string, numb
 type ConsState = { len: number; maxSeq: number; consumedIds: Set<string>; consumersById: Map<string, Row[]> }
 type HeadCache = { len: number; maxSeq: number; val: unknown; nextDueAt?: number }
 export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; byInputRef: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; rootGapEpKey: Map<string, string>; firstSelMsByGapEp: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; descOutcomes: Map<string, Row[]>; candDescribed: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; walkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; servedDetectors: Row[]; personWaits: Row[]; personVerdicts: Row[]; personCitedIds: Set<string>; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; coinedTargets: Set<string>; coinedDescribedIds: Set<string>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; msState?: MsState; consState?: ConsState; headCache: Map<string, HeadCache> }
-const GIVEN = new Set([PERSON, OWNER, OPERATOR]), GRADERS = new Set([DESCRIBED, PERSON]), CROSSES = new Set([PERSON, DETECTOR]), BOOKKEEPING = new Set([SELECTION, HOP, FAILURE]), NOT_THE_REQUEST = new Set([401, 403, 408, 429]), CONSTITUTIONAL_DESCRIBED = new Set(["request", "answer", "land_verdict", SHAPE_SCHEMA, ACTIVITY_TEMPLATE, OUTCOME, "due"]), EMPTY_GRADES: Grade[] = []
+const GIVEN = new Set([PERSON, OWNER, OPERATOR]), GRADERS = new Set([DESCRIBED, PERSON, DETECTOR]), CROSSES = new Set([PERSON, DETECTOR]), BOOKKEEPING = new Set([SELECTION, HOP, FAILURE]), NOT_THE_REQUEST = new Set([401, 403, 408, 429]), CONSTITUTIONAL_DESCRIBED = new Set(["request", "answer", "land_verdict", SHAPE_SCHEMA, ACTIVITY_TEMPLATE, OUTCOME, "due"]), EMPTY_GRADES: Grade[] = []
 const META_KEYS = new Set(["shape", "id", "seq", "t", "writer", "role", "input_refs", "r", "user_id", "vessel_id", "reason", "note", "comment", "meta", "call_id", "selection_ref", "root", "pool_refs"])
 const DEFAULT_TEST_REASONS = ["named_tests_pass", "named_tests_absent", "suite_passes_again", "testgate_budget_recovered"], DEFAULT_TEST_CATEGORIES = ["failing_test", "typecheck_error"]
 const BOUNDS: Record<"w_person" | "w_lapse" | "w_close" | "gamma" | "depth", [number, number]> = { w_person: [0, 10], w_lapse: [0, 10], w_close: [0, 10], gamma: [0, 1], depth: [0, 64] }
@@ -265,9 +265,10 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const real = upTo(lv.byShape.get(OUTCOME), Math.min(asOf, atSeq), lv.maxSeq).filter((r) => GRADERS.has(r.role)).map((o): Grade => {
     const saw = [o.input_refs].flat().map((id) => byId.get(String(id))), answers = saw.filter((r) => r !== undefined && r.role === DESCRIBED && r.shape !== OUTCOME && gradable(r)), named = [o.evidence_refs].flat().filter((id) => id !== undefined).map(String)
     const judged = named.length > 0 ? answers.filter((a) => named.includes(String(a?.id))) : answers, j = judged[0], s = sels.get(String(j?.selection_ref))
-    const ours = o.role === PERSON || [j?.input_refs].flat().some((id) => saw.some((r) => r !== undefined && r.id === String(id) && GIVEN.has(r.role))), clean = saw.every((r) => r !== undefined && (GIVEN.has(r.role) || answers.includes(r) || given(r)))
+    const extGrader = o.role === PERSON || o.role === DETECTOR
+    const ours = extGrader || [j?.input_refs].flat().some((id) => saw.some((r) => r !== undefined && r.id === String(id) && GIVEN.has(r.role))), clean = saw.every((r) => r !== undefined && (GIVEN.has(r.role) || answers.includes(r) || given(r)))
     const r = Number(o.r), deadline = j !== undefined && typeof j.within_ms === "number" && typeof j.at === "number", timely = !deadline || (r === 0 && Date.parse(String(o.t)) >= Number(j?.at)), lapse = deadline && r === 0 && timely
-    const refused = !(typeof o.r === "number" && Number.isFinite(r) && r >= 0 && r <= 1) ? "r" : judged.length !== 1 || !ours ? "judged" : s === undefined || !treated(s.id) || (o.role !== PERSON && !treated(o.selection_ref)) ? "untreated" : exempt(o, j) ? "exempt" : o.role !== PERSON && !(clean || lapse) ? "unclean" : !timely ? "untimely" : deadline && o.role !== PERSON ? "by_rule" : lapse && refsOfRow(j).some((req) => overtaken(req, o.seq)) ? "person_later" : lapse && refsOfRow(j).some((req) => waitingAt(req, o.seq)) ? "person_wait" : undefined
+    const refused = !(typeof o.r === "number" && Number.isFinite(r) && r >= 0 && r <= 1) ? "r" : judged.length !== 1 || !ours ? "judged" : s === undefined || !treated(s.id) || (!extGrader && !treated(o.selection_ref)) ? "untreated" : exempt(o, j) ? "exempt" : !extGrader && !(clean || lapse) ? "unclean" : !timely ? "untimely" : deadline && !extGrader ? "by_rule" : (lapse || o.role === DETECTOR) && refsOfRow(j).some((req) => overtaken(req, o.seq)) ? "person_later" : lapse && refsOfRow(j).some((req) => waitingAt(req, o.seq)) ? "person_wait" : undefined
     const weights = refused === undefined && s !== undefined ? creditWeights(idx, s.id, travel, { by: String(o.role), r }, undefined, { coinedTargets, consumedIds: consForGrades }) : new Map<string, number>()
     const g: Grade = { id: o.id, ok: refused === undefined, r, judged: String(j?.id), key: `${o.writer}|${j?.id}`, cells: new Set(weights.keys()), weights, by: String(o.role), deadline, ...(refused ? { refused } : {}) }
     if (o.role === PERSON) gradeMeta.set(g, { obs: observerKeyOf(o) })
@@ -464,7 +465,7 @@ const childEndedHopsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const lv = liveOf(all), index = indexAt(all, atSeq), { byId, sels, failed } = index, lim = Math.min(asOf, atSeq), childHopsBySel = childTemplateHopsAt(lv, lim)
   if (childHopsBySel.size === 0) return EMPTY_GRADES
   const failedRoots = new Set<string>()
-  for (const k of standing(all, asOf, atSeq)) if (k.r === 0 && (k.by === PERSON || k.deadline)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") failedRoots.add(r); for (const id of refsOfRow(j)) failedRoots.add(id) }
+  for (const k of standing(all, asOf, atSeq)) if (k.r === 0 && (k.by === PERSON || k.by === DETECTOR || k.deadline)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") failedRoots.add(r); for (const id of refsOfRow(j)) failedRoots.add(id) }
   for (const k of gapObservations(all, asOf, atSeq)) if (k.by === DETECTOR && k.ok && k.r === 0) { const s = sels.get(k.judged); if (typeof s?.root === "string") failedRoots.add(s.root); failedRoots.add(k.id) }
   const failedCallIds = new Set(upTo(lv.walkFailures, lim, lv.maxSeq).map((f) => String(f.call_id ?? "")).filter(Boolean)), out: Grade[] = []
   for (const [sid, hops] of childHopsBySel) {
@@ -476,8 +477,8 @@ const childEndedHopsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
 const testVerdictOf = (rule: Row | undefined) => ({ reasons: new Set(Array.isArray(rule?.test_reasons) ? rule.test_reasons.filter((x): x is string => typeof x === "string") : DEFAULT_TEST_REASONS), categories: new Set(Array.isArray(rule?.test_categories) ? rule.test_categories.filter((x): x is string => typeof x === "string") : DEFAULT_TEST_CATEGORIES) })
 const contextUseGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const lv = liveOf(all), idx = indexAt(all, atSeq), { byId, sels } = idx, rootGrade = new Map<string, number>(), lapsedRoots = new Set<string>(), rootsFor = (id: string) => { const j = byId.get(id), r = sels.get(String(j?.selection_ref))?.root; return [...new Set([...refsOfRow(j), ...(typeof r === "string" ? [r] : [])])] }
-  for (const k of standing(all, asOf, atSeq)) if ((k.deadline && k.r === 0) || (k.by === PERSON && k.r === 0)) for (const id of rootsFor(k.judged)) { if (k.deadline) lapsedRoots.add(id); rootGrade.set(id, 0) }
-  for (const k of standing(all, asOf, atSeq)) if (k.by === PERSON && k.r === 1) for (const id of rootsFor(k.judged)) if (!lapsedRoots.has(id) && rootGrade.get(id) !== 0) rootGrade.set(id, 1)
+  for (const k of standing(all, asOf, atSeq)) if ((k.deadline && k.r === 0) || ((k.by === PERSON || k.by === DETECTOR) && k.r === 0)) for (const id of rootsFor(k.judged)) { if (k.deadline) lapsedRoots.add(id); rootGrade.set(id, 0) }
+  for (const k of standing(all, asOf, atSeq)) if ((k.by === PERSON || k.by === DETECTOR) && k.r === 1) for (const id of rootsFor(k.judged)) if (!lapsedRoots.has(id) && rootGrade.get(id) !== 0) rootGrade.set(id, 1)
   const gapRule = upTo(lv.byShape.get(CREDITS), atSeq, lv.maxSeq).filter((r) => r.role === OWNER && String(r.target) === GAP).sort((a, b) => a.seq - b.seq).at(-1), { reasons: testReasons, categories: testCategories } = testVerdictOf(gapRule), gapCall = typeof gapRule?.by_call === "string" && gapRule.by_call !== "" ? gapRule.by_call : undefined
   const hops = gapCall === undefined ? [] : upTo(lv.byShape.get(HOP), atSeq, lv.maxSeq).filter((r) => r.role === WALK), byCallStarted = gapCall === undefined ? new Map<string, string>() : new Map(hops.filter((r) => r.phase === "started" && r.pointer_type === gapCall).map((r) => [String(r.call_id), String(r.selection_ref)])), byCallEnded = gapCall === undefined ? [] : hops.filter((r) => r.phase === "ended" && byCallStarted.has(String(r.call_id)))
   const obsDet = gapObservations(all, asOf, atSeq).filter((k) => k.by === DETECTOR && k.ok), obsLoseKeys = new Set(obsDet.filter((k) => k.r === 0).map((k) => k.episodeGapKey).filter((x): x is string => x !== undefined)), obsWinKeys = new Set(obsDet.filter((k) => k.r === 1).map((k) => k.episodeGapKey).filter((x): x is string => x !== undefined && !obsLoseKeys.has(x)))
@@ -546,6 +547,68 @@ export const contextUseGrades = memo(contextUseGradesOf, (r) => isCfg(r) || r.sh
 export const gapObservations = memo(gapObservationsOf, (r, lv) => isCfg(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === FAILURE && (() => { const fs = lv.sels.get(String(r.selection_ref)); return fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP) })()) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 const unconsumedSchemas = memo(unconsumedSchemasOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)) || (lv.coinedDescribedIds.size > 0 && ((r.role === DESCRIBED && lv.coinedTargets.has(String(r.shape))) || ((r.shape === SELECTION || r.role === DESCRIBED || (r.shape === HOP && r.bound !== undefined)) && [...refsOfRow(r), ...[r.uses ?? []].flat().map(String), ...boundIdsOf(r.bound), ...(typeof r.from === "string" ? [r.from] : []), ...(typeof (r.frontier as { id?: unknown } | undefined)?.id === "string" ? [String((r.frontier as { id: string }).id)] : [])].some((id) => lv.coinedDescribedIds.has(id))))))
 const childEndedHops = memo(childEndedHopsOf, (r, lv, maxSeq) => isCfg(r) || (r.shape === HOP && typeof r.template_ref === "string") || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)))
+const REGRESSION_GAP_CATEGORIES = new Set(["failing_test", "typecheck_error", "authority_widening", "gate_candidate_refused"])
+const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
+  const t = travelAt(all, atSeq); if (t === undefined) return EMPTY_GRADES
+  const lv = liveOf(all), lim = Math.min(asOf, atSeq), idx = indexAt(all, atSeq), { byId, sels, failed } = idx
+  const st = standing(all, asOf, atSeq), lg = landGrades(all, asOf, atSeq)
+  const gradedRoots = new Set<string>(), gradedTrees = new Set<string>(), rejectedRoots = new Set<string>()
+  for (const k of st) {
+    if (!k.ok || (k.by !== PERSON && k.by !== DETECTOR)) continue
+    const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root
+    if (typeof r === "string") { gradedRoots.add(r); if (k.r === 0) rejectedRoots.add(r) }
+    for (const id of refsOfRow(j)) { gradedRoots.add(id); if (k.r === 0) rejectedRoots.add(id) }
+  }
+  for (const k of lg) {
+    if (!k.ok) continue
+    const tree = k.key.startsWith("land|") ? k.key.slice(5) : ""
+    if (tree) gradedTrees.add(tree)
+    const r = sels.get(k.judged)?.root
+    if (typeof r === "string") { gradedRoots.add(r); if (k.r === 0) rejectedRoots.add(r) }
+  }
+  const out: Grade[] = []
+  const durMs = (t.durability_window_s ?? 3600) * 1000
+  const openRegGaps = upTo(lv.byShape.get(GAP), lim, lv.maxSeq).filter((g) => g.role === DETECTOR && g.status === "open" && typeof g.repo === "string" && g.repo !== "" && REGRESSION_GAP_CATEGORIES.has(String(g.category ?? "")))
+  for (const h of upTo(lv.byShape.get(HOP), lim, lv.maxSeq)) {
+    if (h.role !== WALK || h.phase !== "ended" || typeof h.output !== "object" || h.output === null) continue
+    const o = h.output as Record<string, unknown>
+    if (o.shape !== "gitLand" || o.pushed !== true) continue
+    const sel = sels.get(String(h.selection_ref ?? ""))
+    if (sel === undefined || String(sel.arm) !== TREATED || failed.has(sel.id) || typeof sel.root !== "string") continue
+    const rootRow = byId.get(sel.root)
+    if (rootRow === undefined || rootRow.shape === GAP) continue
+    const tree = typeof o.tree === "string" ? o.tree : ""
+    if (gradedRoots.has(rootRow.id) || (tree !== "" && gradedTrees.has(tree))) continue
+    const repo = typeof o.repo === "string" ? o.repo : ""
+    const hMs = Date.parse(String(h.t ?? ""))
+    const regressed = repo !== "" && openRegGaps.some((g) => g.repo === repo && g.seq > h.seq && (Number.isFinite(hMs) && Number.isFinite(Date.parse(String(g.t ?? ""))) ? (Date.parse(String(g.t)) - hMs) <= durMs : true))
+    const r = regressed ? 0 : 1
+    const baseW = creditWeights(idx, sel.id, t, { by: DETECTOR, r }, isGraderRow)
+    const mult = regressed ? t.w_close : (t.w_use_win ?? 0.5)
+    if (mult <= 0) continue
+    const weights = new Map([...baseW].map(([c, w]) => [c, w * mult]))
+    if (weights.size === 0) continue
+    out.push({ id: h.id, originId: h.id, ok: true, r, judged: sel.id, key: `viability-land|${rootRow.id}|${String(h.call_id ?? h.id)}`, cells: new Set(weights.keys()), weights, by: "viability", deadline: false })
+  }
+  const reuseW = t.w_use_win ?? 0.2
+  if (reuseW > 0) {
+    const { consumersById } = consumptionAt(all, lv, idx, asOf, atSeq)
+    for (const [artId, consumers] of consumersById) {
+      const art = byId.get(artId)
+      if (art === undefined || art.seq > lim || BOOKKEEPING.has(art.shape) || isGraderRow(art) || isDeadline(art) || art.shape === "request" || art.shape === ACTIVITY_TEMPLATE) continue
+      if (art.role !== WALK && art.role !== DESCRIBED) continue
+      const prodSel = sels.get(String(art.selection_ref ?? ""))
+      if (prodSel === undefined || String(prodSel.arm) !== TREATED || failed.has(prodSel.id) || typeof prodSel.root !== "string" || prodSel.root === "" || rejectedRoots.has(prodSel.root)) continue
+      const cell = String(prodSel.cell ?? "")
+      if (cell === "" || isIdleCell(cell)) continue
+      const crossConsumer = consumers.find((c) => c.seq <= lim && !failed.has(c.id) && typeof c.root === "string" && c.root !== "" && c.root !== prodSel.root && !rejectedRoots.has(c.root))
+      if (crossConsumer === undefined) continue
+      out.push({ id: crossConsumer.id, originId: art.id, ok: true, r: 1, judged: prodSel.id, key: `viability-reuse|${art.id}`, cells: new Set([cell]), weights: new Map([[cell, reuseW]]), by: "viability", deadline: false, leafOnly: true })
+    }
+  }
+  return out.length > 0 ? out : EMPTY_GRADES
+}
+export const processViability = memo(processViabilityOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === "gitLand") || (r.shape === SELECTION && typeof r.root === "string") || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)))
 export const observerStats = memo(observerStatsOf, (r, lv) => isCfg(r) || (r.role === PERSON && (r.r === 0 || r.r === 1)) || (r.role === DETECTOR && (r.r === 0 || r.r === 1) && refsOfRow(r).some((id) => lv.personCitedIds.has(id))) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 const standMemo = new WeakMap<Grade[], Grade[]>(); export const standing = (all: Row[], asOf: number, atSeq: number): Grade[] => { const g = grades(all, asOf, atSeq); let s = standMemo.get(g); if (s === undefined) { s = latestOf(g); standMemo.set(g, s) }; return s }
 export const fresh = { grades: gradesOf, moveFailures: moveFailuresOf, gapObservations: gapObservationsOf, landGrades: landGradesOf }
@@ -554,10 +617,10 @@ const latestGradesOf = (all: Row[], asOf: number, atSeq: number, t: Travel | und
   const obsCal = observerStats(all, asOf, atSeq), obsMult = (k: Grade): number => { const ok = gradeMeta.get(k)?.obs; if (!ok) return 1; const s = obsCal.get(ok), n = (s?.wins ?? 0) + (s?.losses ?? 0); return n < 3 ? 1 : Math.min(1.5, (2 * (1 + s!.wins)) / (2 + n)) }
   const scale = (k: Grade, w: number): Grade => { const g = { ...k, weights: new Map([...k.weights].map(([c, v]) => [c, v * w])) }; const m = gradeMeta.get(k); if (m !== undefined) gradeMeta.set(g, m); return g }
   const by = (k: Grade, w: "w_person" | "w_lapse" | "w_close") => { const m = w === "w_person" ? obsMult(k) : 1; return t === undefined ? (m === 1 ? k : scale(k, m)) : scale(k, t[w] * m) }
-  const originated = standing(all, asOf, atSeq).flatMap((k) => k.deadline && k.r === 0 ? [by(k, "w_lapse")] : k.by === PERSON ? [by(k, "w_person")] : [])
+  const originated = standing(all, asOf, atSeq).flatMap((k) => k.deadline && k.r === 0 ? [by(k, "w_lapse")] : k.by === PERSON ? [by(k, "w_person")] : k.by === DETECTOR ? [by(k, "w_close")] : [])
   const landed = landGrades(all, asOf, atSeq).map((k) => by(k, k.by === DETECTOR ? "w_close" : "w_person")), scaledObs = gapObservations(all, asOf, atSeq).flatMap((k) => k.by === DETECTOR ? (k.ok ? [by(k, "w_close")] : []) : [k])
   const m = new Map<string, Grade>()
-  for (const gs of [originated, moveFailures(all, asOf, atSeq), scaledObs, landed, unconsumedSchemas(all, asOf, atSeq), childEndedHops(all, asOf, atSeq)]) {
+  for (const gs of [originated, moveFailures(all, asOf, atSeq), scaledObs, landed, unconsumedSchemas(all, asOf, atSeq), childEndedHops(all, asOf, atSeq), processViability(all, asOf, atSeq)]) {
     for (const k of gs) m.set(k.key, k)
   }
   const seqOf = (k: Grade): number => gradeMeta.get(k)?.seq ?? byId.get(k.originId ?? k.id)?.seq ?? byId.get(k.judged)?.seq ?? 0
@@ -624,7 +687,7 @@ export const computeStability = (all: Row[], nowMs = Date.now()): Row | undefine
   const g1 = standing(all, head, head), g2 = landGrades(all, head, head), g3 = gapObservations(all, head, head)
   if (stabReachMemo === undefined || stabReachMemo.g1 !== g1 || stabReachMemo.g2 !== g2 || stabReachMemo.g3 !== g3) {
     const pts: Array<[number, number]> = []
-    for (const k of [...g1.filter((x) => x.by === PERSON && x.ok && x.r === 1), ...g2.filter((x) => x.ok && x.r === 1), ...g3.filter((k) => k.by === DETECTOR && k.ok && k.r === 1)]) {
+    for (const k of [...g1.filter((x) => (x.by === PERSON || x.by === DETECTOR) && x.ok && x.r === 1), ...g2.filter((x) => x.ok && x.r === 1), ...g3.filter((k) => k.by === DETECTOR && k.ok && k.r === 1)]) {
       const srcRow = byId.get(k.originId ?? k.id), ms = srcRow ? (lv.msById.get(srcRow.id) ?? NaN) : NaN; if (!Number.isFinite(ms)) continue
       const judgedCell = (sels.get(k.judged) ?? sels.get(String(byId.get(k.judged)?.selection_ref ?? "")))?.cell, originCell = k.originId !== undefined ? sels.get(String(srcRow!.selection_ref ?? ""))?.cell : undefined
       let n = 0; for (const [cell, g] of k.weights) if (g > 0 && cell !== judgedCell && cell !== originCell) n++; if (n > 0) pts.push([ms, n])
@@ -769,8 +832,8 @@ type StatSum = { wins: number; losses: number }; type RootBase = { halfLifeMs: n
 type CellIdx = { latest: Grade[]; parts: Map<string, CellParts>; byCell: Map<string, Grade[]>; byVessel: Map<string, Grade[]>; byMove: Map<string, Grade[]>; byKind: Map<string, Grade[]>; byAsker: Map<string, Map<string, Grade[]>>; anyCell: boolean; key: unknown[]; tplStats?: Map<string, { n: number; alpha: number; beta: number; rate: number }>; postKey?: string; postMemo: Map<string, { alpha: number; beta: number; from: Level }>; rootBase?: RootBase }
 const cellIdxCache = new WeakMap<Row[], CellIdx>()
 const cellIdxOf = (all: Row[], asOf: number, atSeq: number, t: Travel | undefined): CellIdx => {
-  const g1 = grades(all, asOf, atSeq), g2 = moveFailures(all, asOf, atSeq), g3 = gapObservations(all, asOf, atSeq), g4 = landGrades(all, asOf, atSeq), g5 = unconsumedSchemas(all, asOf, atSeq), g6 = childEndedHops(all, asOf, atSeq), g7 = observerStats(all, asOf, atSeq)
-  const key: unknown[] = [g1, g2, g3, g4, g5, g6, g7, t?.w_person, t?.w_lapse, t?.w_close], prev = cellIdxCache.get(all)
+  const g1 = grades(all, asOf, atSeq), g2 = moveFailures(all, asOf, atSeq), g3 = gapObservations(all, asOf, atSeq), g4 = landGrades(all, asOf, atSeq), g5 = unconsumedSchemas(all, asOf, atSeq), g6 = childEndedHops(all, asOf, atSeq), g7 = observerStats(all, asOf, atSeq), g8 = processViability(all, asOf, atSeq)
+  const key: unknown[] = [g1, g2, g3, g4, g5, g6, g7, g8, t?.w_person, t?.w_lapse, t?.w_close], prev = cellIdxCache.get(all)
   if (prev !== undefined && prev.key.every((x, i) => x === key[i])) return prev
   const latest = latestGradesOf(all, asOf, atSeq, t), byCell = new Map<string, Grade[]>(), byVessel = new Map<string, Grade[]>(), byMove = new Map<string, Grade[]>(), byKind = new Map<string, Grade[]>(), byAsker = new Map<string, Map<string, Grade[]>>(), pushU = <K>(m: Map<K, Grade[]>, key: K, k: Grade) => { const l = m.get(key) ?? []; if (l[l.length - 1] !== k) l.push(k); m.set(key, l) }
   for (const k of latest) { for (const x of k.weights.keys()) partOf(x); for (const x of k.cells) { const p = partOf(x); pushU(byCell, x, k); if (k.leafOnly) continue; if (p.vessel !== undefined) pushU(byVessel, p.move, k); pushU(byMove, p.base, k); pushU(byKind, p.kind, k); if (p.asker !== undefined) { const m = byAsker.get(p.base) ?? new Map<string, Grade[]>(); byAsker.set(p.base, m); pushU(m, p.asker, k) } } }
@@ -793,7 +856,7 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
     } else {
       const addStat = (m: Map<string, StatSum>, k: string, win: number, loss: number) => { const s = m.get(k) ?? { wins: 0, losses: 0 }; s.wins += win; s.losses += loss; m.set(k, s) }; let maxMs = -Infinity
       for (const k of latest) {
-        if (k.by === "hop" || k.by === "schema") continue; const kRow = byIdR.get(k.id), jRow = byIdR.get(k.judged)
+        if (k.by === "hop" || k.by === "schema" || k.by === "viability") continue; const kRow = byIdR.get(k.id), jRow = byIdR.get(k.judged)
         const rr = (kRow?.shape === GAP && kRow.role === DETECTOR && kRow.gap_id !== undefined) ? kRow : (() => { const jSel = jRow && typeof jRow.selection_ref === "string" ? selsR.get(jRow.selection_ref) : undefined, rid = selsR.get(k.judged)?.root ?? kRow?.root ?? jRow?.root ?? jSel?.root ?? (jRow ? [jRow.input_refs].flat().find((x) => x !== undefined) : undefined); return typeof rid === "string" ? byIdR.get(rid) : undefined })()
         if (rr === undefined) continue; let wt = k.weights.size > 0 ? Math.max(0, ...k.weights.values()) : 1; if (wt <= 0) continue
         if (halfLifeMs !== undefined && Number.isFinite(refMs)) { const mt = gradeMeta.get(k)?.t, kMs = mt !== undefined ? Date.parse(mt) : (lv.msById.get((byIdR.get(k.originId ?? k.id) ?? kRow ?? jRow)?.id ?? "") ?? NaN); if (Number.isFinite(kMs)) { if (kMs > maxMs) maxMs = kMs; wt *= Math.pow(2, -Math.max(0, refMs - kMs) / halfLifeMs) } }
