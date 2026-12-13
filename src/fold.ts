@@ -122,9 +122,9 @@ export const indexOf = (seen: Row[]): Index => {
   const lv = liveOf(seen), idx: Index = { byId: lv.byId, sels: lv.sels, made: lv.made, inputs: lv.inputs, failed: failedHeadOf(seen, lv), childTemplates: lv.childTemplates }
   const chByModel = new Map<string, string>()
   for (const c of lv.byShape.get(CHANNEL) ?? []) {
-    if (c.role !== OWNER || c.retired === true) continue
+    if (c.role !== OWNER) continue
     const m = typeof c.model === "string" && c.model !== "" ? c.model : (Array.isArray(c.calls) && typeof c.calls[0] === "object" && c.calls[0] !== null ? String(((c.calls[0] as { pointer?: { model?: unknown } }).pointer?.model) ?? "") : "")
-    if (m !== "") chByModel.set(m, c.id)
+    if (m !== "") { if (c.retired === true) chByModel.delete(m); else chByModel.set(m, c.id) }
   }
   indexExtras.set(idx, { hopBounds: lv.hopBounds, toolRefs: lv.toolRefs, ownRefs: lv.ownRefs, cache: lv.consumedCache, consAt: new Map(), chByModel }); return idx
 }

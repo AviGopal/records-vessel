@@ -404,9 +404,12 @@ const shared = (w: string): Row[] => {
       if (prev === undefined || r.seq > prev.seq) ownerLatest.set(k, r)
       continue
     }
+    if (sh === CHANNEL) {
+      if (r.retracted !== true) ownerPassthrough.push(r)
+      continue
+    }
     let key: string | undefined
-    if (sh === CHANNEL) key = `${CHANNEL}|${String(r.id)}`
-    else if (sh === REPOSITORY) key = `${REPOSITORY}|${String(r.repo ?? r.id)}`
+    if (sh === REPOSITORY) key = `${REPOSITORY}|${String(r.repo ?? r.id)}`
     else if (sh === SHAPE_SCHEMA) key = `${SHAPE_SCHEMA}|${String(r.target ?? "")}|${String(r.variant ?? "")}`
     else if (sh === RHYTHM) key = `${RHYTHM}|${String(r.target ?? "")}|${String(r.template ?? "")}`
     else if (sh === CREDITS) key = `${CREDITS}|${String(r.target ?? r.id)}`
