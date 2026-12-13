@@ -633,7 +633,11 @@ export const unnarrowed = (q: Query): string | undefined => {
 export const serveRead = (q: Query): Row[] | Call[] | ReturnType<typeof episodes> | { at_seq: number } => {
   if (q.head === true) return { at_seq: lastSeq() }
   if (typeof q.root === "string" && q.calls === "all") return rootCalls(q.root, q.output !== false)
-  if (typeof q.call_id === "string") return oneCall(q.call_id)
+  // The walk's transport stamps call_id on every record_read it carries, and the declared inputs
+  // call that field transport, ignored: a query naming an episode or any narrowing reads rows, not
+  // one call, whatever call_id it carries. Only a query naming nothing else reads one call by id.
+  if (typeof q.call_id === "string" && q.episode === undefined && !BY.some((k) => q[k] !== undefined && !(k === "where" && Object.keys(q.where ?? {}).length === 0))) return oneCall(q.call_id)
+
   if (q.episode !== undefined && Array.isArray(q.calls)) return walkCalls(q.episode, q.calls)
   if (q.episode !== undefined) {
     if (q.roots !== "all") return projected(withStanding(episode(q.episode)))

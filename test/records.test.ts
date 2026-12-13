@@ -334,4 +334,18 @@ describe("records vessel", () => {
     expect((await call(NODE_KEY, { type: "no_such_shape" })).status).toBe(400)
   })
 
+  test("record_read ignores the walk transport's call_id when it narrows: a shape or limit read answers rows", async () => {
+    // the walk's transport stamps call_id on every record_read it carries; the declared inputs call it
+    // transport, ignored — so a query that narrows (shape, limit) answers WAL rows, not one call
+    const one = await call(NODE_KEY, { type: "record_read", shape: "guard_probe", limit: 1, call_id: "transport-call-id" })
+    expect([one.status, one.body.length, one.body[0]?.n]).toEqual([200, 1, 3])
+    const all = await call(NODE_KEY, { type: "record_read", shape: "guard_probe", call_id: "transport-call-id" })
+    expect(all.status).toBe(200)
+    expect(Array.isArray(all.body)).toBe(true)
+    expect(all.body.every((r: any) => r.shape === "guard_probe")).toBe(true)
+    // a call_id naming nothing else still reads one call by its id
+    const none = await call(NODE_KEY, { type: "record_read", call_id: "no-such-call" })
+    expect([none.status, none.body]).toEqual([200, []])
+  })
+
 })
