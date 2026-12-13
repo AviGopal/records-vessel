@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { DATA_DIR } from "./config"
 import { rowsIn } from "./rows-file"
 import { deadlineAsks, declaredAsks, exogenous, isAsk, isDeadline, isValidOpenSchema, OWNER_SHAPES, RESERVED_OPEN_TARGETS } from "./asks"
-import { LAPSE, allSchemaOwnStats, allTemplateOwnStats, blames, computeStability, consumptionInfoAt, gapObservations, grades, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing } from "./fold"
+import { LAPSE, allSchemaOwnStats, allTemplateOwnStats, blames, computeStability, consumptionInfoAt, gapObservations, grades, indexOf, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing } from "./fold"
 import { ACTIVITY_TEMPLATE, ARM, ASK_STATE, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OUTCOME, OWNER, PERSON, PERSON_WAIT, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WAIT_BOUND, WALK } from "./shapes"
 
 export type Row = { shape: string; id: string; seq: number; t: string; writer: string; role: string; input_refs: string[]; [k: string]: unknown }
@@ -241,6 +241,14 @@ const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, 
     const sel = lv.sels.get(String(h.selection_ref ?? "")), rid = typeof sel?.root === "string" ? sel.root : ""
     if (rid !== "" && !rejected.has(rid) && byId.get(rid)?.shape !== GAP) done.add(rid)
   }
+  const { consumersById } = consumptionInfoAt(rows, seq, seq), failed = indexOf(rows).failed
+  for (const [artId, consumers] of consumersById) {
+    const art = byId.get(artId)
+    if (!art || MINE.has(art.shape) || art.shape === OUTCOME || art.shape === "request" || art.shape === ACTIVITY_TEMPLATE || art.shape === SHAPE_SCHEMA || art.shape === SHAPE_DESCRIPTION || (art.role !== WALK && art.role !== DESCRIBED)) continue
+    const prodSel = lv.sels.get(String(art.selection_ref ?? "")), prodRoot = typeof prodSel?.root === "string" ? prodSel.root : ""
+    if (!prodSel || failed.has(prodSel.id) || prodRoot === "" || rejected.has(prodRoot) || byId.get(prodRoot)?.shape === GAP) continue
+    if (consumers.some((c) => !failed.has(c.id) && typeof c.root === "string" && c.root !== "" && c.root !== prodRoot && !rejected.has(c.root))) done.add(prodRoot)
+  }
   return { done, episodeKey, byId }
 }
 export const isRetiredByNegativeLift = (stats: { n: number; alpha: number; beta: number }): boolean => { if (stats.n < 6) return false; const tot = stats.alpha + stats.beta, p = stats.alpha / tot; return p + 1.28155 * Math.sqrt((p * (1 - p)) / (tot + 1)) < 0.40 }
@@ -254,10 +262,14 @@ export const isCleanEarnedTemplate = (t: Row): boolean => {
 const isCleanEarnedTemplateRaw = (t: Row): boolean => {
   if (t.retired === true) return false; if (t.sig === undefined) return true
   if (typeof t.sig !== "object" || t.sig === null || Array.isArray(t.sig)) return false
-  const sig = t.sig as { in?: unknown; out?: unknown }
+  const sig = t.sig as { in?: unknown; out?: unknown; where?: unknown }
   if (!Array.isArray(sig.in) || sig.in.length === 0 || !Array.isArray(sig.out) || sig.out.length === 0) return false
   if ([...sig.in, ...sig.out].some((s) => typeof s !== "string" || s === "" || HEX_SIG.test(s) || BAD_SIG_PFX.some((p) => s.startsWith(p)))) return false
   if ((sig.out as string[]).some((s) => ROOT_GATE_OUT.has(s))) return false
+  if (sig.where !== undefined) {
+    if (!Array.isArray(sig.where)) return false
+    if (sig.where.some((w) => w !== null && w !== undefined && (typeof w !== "object" || Array.isArray(w)))) return false
+  }
   const bad = (v: unknown): boolean => {
     if (typeof v === "string") {
       if (v.includes("/walk-trees/") || v.includes("/tmp/")) return true; let err = false
@@ -270,7 +282,13 @@ const isCleanEarnedTemplateRaw = (t: Row): boolean => {
     }
     return Array.isArray(v) ? v.some(bad) : typeof v === "object" && v !== null ? Object.values(v as Record<string, unknown>).some(bad) : false
   }
-  return !bad([t.calls ?? []].flat())
+  const flatCalls = [t.calls ?? []].flat()
+  for (const c of flatCalls) {
+    const w = (c as { when?: unknown } | null)?.when
+    if (w !== undefined && (typeof w !== "object" || w === null || Array.isArray(w) || bad(w))) return false
+  }
+  if (sig.where !== undefined && bad(sig.where)) return false
+  return !bad(flatCalls)
 }
 let calledMemo: { firstId: string; map: Map<string, { n: number; out: string[] }> } | undefined
 const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> }): (t: Row) => boolean => {
@@ -291,38 +309,65 @@ const earned = (w: string, verified: { done: Set<string>; episodeKey: Map<string
   const offerRule = (lv.byShape.get(CREDITS) ?? []).filter((r) => r.role === OWNER && String(r.target) === ACTIVITY_TEMPLATE).sort((a, b) => a.seq - b.seq).at(-1)
   const offerAt = typeof offerRule?.offer_at === "number" && Number.isInteger(offerRule.offer_at) && offerRule.offer_at >= 1 ? Number(offerRule.offer_at) : 1
   let shapeIdx: Map<string, string[]> | undefined; const rootsWith = (sh: string): string[] => { if (shapeIdx === undefined) { shapeIdx = new Map(); for (const r of byRoot.keys()) for (const s of new Set(calledIn(r))) into(shapeIdx, s, r) }; return shapeIdx.get(sh) ?? [] }
-  const leafCallsOf = (row: Row | undefined, seenIds = new Set<string>(), depth = 0): string[] => {
+  const leafStepEntriesOf = (row: Row | undefined, parentCond = false, seenIds = new Set<string>(), depth = 0): Array<{ shape: string; conditional: boolean }> => {
     if (!row || depth > 4) return []
     const nextSeen = new Set([...seenIds, row.id])
     return [row.calls ?? []].flat().flatMap((c) => {
-      const o = c as { shape?: unknown; pointer?: { template_ref?: unknown } } | undefined
+      const o = c as { shape?: unknown; pointer?: { template_ref?: unknown }; when?: unknown } | undefined
       const sh = String(o?.shape ?? "")
+      const cond = parentCond || (typeof o?.when === "object" && o.when !== null && !Array.isArray(o.when) && Object.keys(o.when as Record<string, unknown>).length > 0)
       if (sh === ACTIVITY_TEMPLATE && typeof o?.pointer?.template_ref === "string" && !nextSeen.has(o.pointer.template_ref)) {
-        return leafCallsOf(byId.get(o.pointer.template_ref), nextSeen, depth + 1)
+        return leafStepEntriesOf(byId.get(o.pointer.template_ref), cond, nextSeen, depth + 1)
       }
-      return sh ? [sh] : []
+      return sh ? [{ shape: sh, conditional: cond }] : []
     })
   }
+  const replaysEntries = (entries: Array<{ shape: string; conditional: boolean }>, ran: string[]): boolean => {
+    if (entries.length === 0) return false
+    if (!entries.some((e) => e.conditional)) return replays(entries.map((e) => e.shape), ran)
+    const segs: Array<{ conditional: boolean; shapes: Set<string> }> = []
+    for (const e of entries) {
+      if (!e.conditional) segs.push({ conditional: false, shapes: new Set([e.shape]) })
+      else {
+        const last = segs[segs.length - 1]
+        if (last && last.conditional) last.shapes.add(e.shape)
+        else segs.push({ conditional: true, shapes: new Set([e.shape]) })
+      }
+    }
+    let si = 0
+    for (const shape of ran) {
+      if (si < segs.length && segs[si]!.shapes.has(shape)) si++
+    }
+    return si === segs.length
+  }
+  const firstShapesOf = (entries: Array<{ shape: string; conditional: boolean }>): string[] => {
+    if (entries.length === 0) return []
+    if (!entries[0]!.conditional) return [entries[0]!.shape]
+    const out: string[] = []
+    for (const e of entries) { if (!e.conditional) break; out.push(e.shape) }
+    return out
+  }
   return (t: Row): boolean => {
-    const own = byId.get(String(t.selection_ref)), calls = leafCallsOf(t)
+    const own = byId.get(String(t.selection_ref)), entries = leafStepEntriesOf(t)
     const rawRefs = [own?.root, own?.pool_refs, own?.input_refs, t.root, t.input_refs].flat().filter((x) => x !== undefined).map(String)
     const ownKeys = new Set(rawRefs.filter((id) => done.has(id)).map(keyOf))
+    const candRoots = (): Set<string> => new Set([...ownKeys, ...firstShapesOf(entries).flatMap((sh) => rootsWith(sh))])
     if (t.role === WALK) {
       const consumedByOther = rawRefs.some((id) => (consumersById.get(id) ?? []).some((s) => s.id !== String(t.selection_ref)))
-      if (offerAt <= 1) return calls.length > 0 && (ownKeys.size > 0 || consumedByOther)
+      if (offerAt <= 1) return entries.length > 0 && (ownKeys.size > 0 || consumedByOther)
       if (ownKeys.size === 0 && !consumedByOther) return false
-      let matched = 0; for (const k of new Set([...ownKeys, ...rootsWith(calls[0] ?? "")])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
+      let matched = 0; for (const k of candRoots()) if (replaysEntries(entries, calledIn(k)) && ++matched >= offerAt) return true
       return false
     }
-    if (![...ownKeys].some((k) => replays(calls, calledIn(k)))) return false
+    if (![...ownKeys].some((k) => replaysEntries(entries, calledIn(k)))) return false
     if (offerAt <= 1) return true
-    let matched = 0; for (const k of new Set([...ownKeys, ...rootsWith(calls[0] ?? "")])) if (replays(calls, calledIn(k)) && ++matched >= offerAt) return true
+    let matched = 0; for (const k of candRoots()) if (replaysEntries(entries, calledIn(k)) && ++matched >= offerAt) return true
     return false
   }
 }
 const sigKeyCache = new WeakMap<Row, string>()
 const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: Set<string>): { admitted: Set<string>; freshCount: number } => {
-  const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const sig = r.sig as { in: unknown; out: unknown } | undefined; const s = sig === undefined ? `id:${r.id}` : r.role === WALK ? JSON.stringify({ in: sig.in, out: sig.out, calls: [r.calls ?? []].flat() }) : JSON.stringify({ in: sig.in, out: sig.out, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
+  const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const sig = r.sig as { in: unknown; out: unknown; where?: unknown } | undefined; const wh = Array.isArray(sig?.where) ? { where: sig.where } : {}; const s = sig === undefined ? `id:${r.id}` : r.role === WALK ? JSON.stringify({ in: sig.in, out: sig.out, ...wh, calls: [r.calls ?? []].flat() }) : JSON.stringify({ in: sig.in, out: sig.out, ...wh, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
   const statsByTpl = allTemplateOwnStats(rows, seq, seq), hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY)
   const keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
   const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
