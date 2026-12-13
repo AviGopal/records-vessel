@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, INFRA_WINDOW, OPERATOR, OUTCOME, OWNER, PERSON, PERSON_WAIT, PRIOR, SELECTION, SHAPE_SCHEMA, STABILITY, TREATED, WALK } from "./shapes"
+import { ACTIVITY_TEMPLATE, ARM, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, INFRA_WINDOW, OPERATOR, OUTCOME, OWNER, PERSON, PERSON_WAIT, PRIOR, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WALK } from "./shapes"
 import { deadlineAsks, declaredAsks, isAsk, isDeadline, isValidOpenSchema } from "./asks"
 import type { Row } from "./store"
 export type Post = { cell: string; alpha: number; beta: number }
@@ -122,7 +122,7 @@ export const indexOf = (seen: Row[]): Index => {
   const lv = liveOf(seen), idx: Index = { byId: lv.byId, sels: lv.sels, made: lv.made, inputs: lv.inputs, failed: failedHeadOf(seen, lv), childTemplates: lv.childTemplates }
   const chByModel = new Map<string, string>()
   for (const c of lv.byShape.get(CHANNEL) ?? []) {
-    if (c.role !== OWNER) continue
+    if (c.role !== OWNER || c.retired === true) continue
     const m = typeof c.model === "string" && c.model !== "" ? c.model : (Array.isArray(c.calls) && typeof c.calls[0] === "object" && c.calls[0] !== null ? String(((c.calls[0] as { pointer?: { model?: unknown } }).pointer?.model) ?? "") : "")
     if (m !== "") chByModel.set(m, c.id)
   }
@@ -212,7 +212,7 @@ const creditWeights = (
   const weights = new Map<string, number>()
   const { byId, sels, made, failed, childTemplates } = index
   const chByModel = indexExtras.get(index)?.chByModel
-  const cellOf = (id: string): string => {
+  const cellOf = (id: string): string | undefined => {
     const cell = String(sels.get(id)?.cell)
     if (!cell.startsWith("produce/") || chByModel === undefined || chByModel.size === 0) return cell
     const m = (made.get(id) ?? []).find((r) => typeof (r.spend as { fallback_from?: unknown } | undefined)?.fallback_from === "string")
@@ -220,7 +220,7 @@ const creditWeights = (
     const sp = m.spend as { model?: unknown } | undefined
     const served = typeof sp?.model === "string" && sp.model !== "" ? sp.model : typeof m.producer === "string" ? m.producer : ""
     const ch2 = chByModel.get(served)
-    if (ch2 === undefined) return cell
+    if (ch2 === undefined) return undefined
     const bar = cell.indexOf("|")
     const head = bar < 0 ? cell : cell.slice(0, bar)
     const rest = bar < 0 ? "" : cell.slice(bar)
@@ -239,7 +239,8 @@ const creditWeights = (
   for (const [id, g] of dist) {
     const x = byId.get(id)
     if (x === undefined || x.shape !== SELECTION || String(x.arm) !== TREATED || failed.has(id)) continue
-    bump(cellOf(id), g)
+    const c = cellOf(id)
+    if (c !== undefined) bump(c, g)
     if (String(x.a ?? "").startsWith("run/")) for (const childTid of childTemplates.get(id) ?? []) bump(`run/${childTid}`, g)
     if (extra?.coinedTargets && extra.coinedTargets.size > 0) for (const d of made.get(id) ?? []) {
       const sh = String(d.shape ?? "")
@@ -355,7 +356,12 @@ const moveFailuresOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
 }
 const targetCallIdOf = (obs: Record<string, unknown>): string => { for (const [k, v] of Object.entries(obs)) if (k.endsWith("_call_id") && typeof v === "string" && v !== "") return v; return typeof obs.call_id === "string" ? obs.call_id : "" }
 const gapObservationsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
-  const lv = liveOf(all), lim = Math.min(asOf, atSeq), endedObs = upTo(lv.endedGapObsHops, lim, lv.maxSeq).sort((a, b) => a.seq - b.seq)
+  const lv = liveOf(all), lim = Math.min(asOf, atSeq), endedHopObs = upTo(lv.endedGapObsHops, lim, lv.maxSeq)
+  const seenWalkObsCalls = new Set(endedHopObs.map((h) => String(h.call_id ?? "")).filter(Boolean))
+  const walkRowObs = upTo(lv.byShape.get(GAP_OBSERVATION), lim, lv.maxSeq)
+    .filter((r) => r.role === WALK && !(typeof r.call_id === "string" && r.call_id !== "" && seenWalkObsCalls.has(r.call_id)))
+    .map((r) => ({ ...r, output: r } as Row))
+  const endedObs = [...endedHopObs, ...walkRowObs].sort((a, b) => a.seq - b.seq)
   const detOpObs = upTo(lv.byShape.get(GAP_OBSERVATION), lim, lv.maxSeq).filter((r) => r.role === DETECTOR && typeof r.verified_selection_ref === "string" && r.verified_selection_ref !== "").sort((a, b) => a.seq - b.seq)
   if (endedObs.length === 0 && detOpObs.length === 0) return []
   const idx = indexAt(all, atSeq), { sels: allSels, failed } = idx, t = travelAt(all, atSeq), sels = new Map([...allSels].filter(([, r]) => String(r.arm) === TREATED))
@@ -364,7 +370,7 @@ const gapObservationsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => 
   for (const r of upTo(lv.byShape.get(GAP), atSeq, lv.maxSeq).filter((x) => x.role === DETECTOR && x.gap_id !== undefined).sort((a, b) => a.seq - b.seq)) pushTo(byGap, String(r.gap_id), r)
   const descVerdicts = upTo(lv.byRole.get(DESCRIBED), atSeq, lv.maxSeq).filter((r) => (r.r === 0 || r.r === 1) && typeof r.tree === "string" && r.tree !== ""), seenPair = new Map<string, number>(), out: Grade[] = []
   for (const eh of endedObs) {
-    const st = hopsAt.started.get(String(eh.call_id)), s = st === undefined ? undefined : sels.get(String(st.selection_ref)), obs = eh.output as Record<string, unknown> | undefined
+    const st = hopsAt.started.get(String(eh.call_id)), s = st !== undefined ? sels.get(String(st.selection_ref)) : sels.get(String(eh.selection_ref)), obs = eh.output as Record<string, unknown> | undefined
     if (s === undefined || failed.has(s.id) || typeof obs !== "object" || obs === null || obs.shape !== GAP_OBSERVATION) continue
     const targetCallId = targetCallIdOf(obs), commit = String(obs.commit ?? ""), gapId = String(obs.gap_id ?? ""); if (targetCallId === "" || commit === "" || gapId === "") continue
     const allGapRows = byGap.get(gapId) ?? [], gRows = allGapRows.filter((r) => r.seq <= eh.seq), latestGap = gRows.at(-1); if (latestGap === undefined) continue
@@ -407,6 +413,9 @@ const sharedKeysMatch = (v: Row, art: Row): boolean => Object.keys(v).every((k) 
 const landGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const lv = liveOf(all), t = travelAt(all, atSeq); if (t === undefined) return []
   const idx = indexAt(all, atSeq), { byId, sels } = idx, out = new Map<string, Grade>(), obsCal = observerStats(all, asOf, atSeq)
+  const descVerdicts = (t.w_check !== undefined && t.w_check > 0)
+    ? upTo(lv.byRole.get(DESCRIBED), atSeq, lv.maxSeq).filter((r) => (r.r === 0 || r.r === 1) && typeof r.tree === "string" && r.tree !== "")
+    : []
   const relOf = (k: string | undefined): { p: number; n: number } => { const s = k ? obsCal.get(k) : undefined, n = (s?.wins ?? 0) + (s?.losses ?? 0); return { p: (1 + (s?.wins ?? 0)) / (2 + n), n } }
   for (const v of upTo(lv.personVerdicts, Math.min(asOf, atSeq), lv.maxSeq).sort((a, b) => a.seq - b.seq)) {
     const r = Number(v.r); if (!(r === 0 || r === 1)) continue
@@ -416,6 +425,17 @@ const landGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
     if (prev !== undefined) { const curRel = v.role === DETECTOR ? { p: 1, n: 100 } : relOf(obsKey), prevRel = prev.by === DETECTOR ? { p: 1, n: 100 } : relOf(gradeMeta.get(prev)?.obs); if ((curRel.n >= 2 || prevRel.n >= 2) && curRel.p < prevRel.p - 0.2) continue }
     const g: Grade = { id: v.id, ok: true, r, judged: made.id, key, cells: new Set(weights.keys()), weights, by: String(v.role), deadline: false }
     if (obsKey !== undefined) gradeMeta.set(g, { obs: obsKey }); out.set(key, g)
+    const landedTree = typeof art!.tree === "string" ? art!.tree : ""
+    if (t.w_check !== undefined && t.w_check > 0 && landedTree !== "") {
+      const actualFixed = r === 1
+      for (const lvRow of descVerdicts) {
+        if (lvRow.seq > v.seq || String(lvRow.tree ?? "") !== landedTree) continue
+        const lvSel = sels.get(String(lvRow.selection_ref)), lvR = Number(lvRow.r)
+        if (lvSel === undefined || String(lvSel.arm) !== TREATED || idx.failed.has(lvSel.id) || !(lvR === 0 || lvR === 1) || (!actualFixed && lvR !== 1)) continue
+        const calKey = `verdictCal|${v.id}|${lvRow.id}`
+        out.set(calKey, { id: lvRow.id, ok: true, r: actualFixed ? (lvR === 1 ? 1 : 0) : 0, judged: lvSel.id, key: calKey, cells: new Set([String(lvSel.cell)]), weights: new Map([[String(lvSel.cell), t.w_check]]), by: "verdict_cal", deadline: false })
+      }
+    }
   }
   return [...out.values()]
 }
@@ -548,10 +568,10 @@ const memo = <T>(f: (all: Row[], asOf: number, atSeq: number) => T, dirty?: (r: 
     if (c.at.size >= 8) c.at.delete(c.at.keys().next().value as string); c.at.set(k, v); return v
   }
 }
-const isCfg = (r: Row) => (r.role === OWNER && (r.shape === CREDITS || r.shape === INFRA_WINDOW || r.shape === SHAPE_SCHEMA || r.shape === HOLD_FACT)) || (r.role === DESCRIBED && r.shape === SHAPE_SCHEMA) || r.shape === ACTIVITY_TEMPLATE
+const isCfg = (r: Row) => (r.role === OWNER && (r.shape === CREDITS || r.shape === INFRA_WINDOW || r.shape === SHAPE_SCHEMA || r.shape === HOLD_FACT || r.shape === CHANNEL)) || (r.role === DESCRIBED && r.shape === SHAPE_SCHEMA) || r.shape === ACTIVITY_TEMPLATE
 const dirtyFail = (r: Row, lv: LiveIndex, maxSeq: number) => (lv.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= maxSeq || (lv.made.get(String(r.selection_ref))?.length ?? 0) > 0 || (lv.walkOutputs.get(String(r.selection_ref))?.length ?? 0) > 0
 export const grades = memo(gradesOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || isDeadline(r) || (r.shape === FAILURE && r.role === WALK && (r.waits_for === "person" || (lv.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= maxSeq)))
-export const moveFailures = memo(moveFailuresOf, (r, lv) => isCfg(r) || (r.shape === HOP && typeof r.template_ref === "string") || (r.shape === FAILURE && (r.kind !== "skip" || (Array.isArray(r.unbound) ? r.unbound.length > 0 : typeof r.unbound === "string" && r.unbound !== ""))) || (r.shape === SELECTION && typeof r.root === "string" && lv.failedRootActs.has(`${r.root}\0${r.writer}\0${String(r.a ?? "")}`)))
+export const moveFailures = memo(moveFailuresOf, (r, lv) => isCfg(r) || (r.role === DESCRIBED && typeof (r.spend as { fallback_from?: unknown } | undefined)?.fallback_from === "string") || (r.shape === HOP && typeof r.template_ref === "string") || (r.shape === FAILURE && (r.kind !== "skip" || (Array.isArray(r.unbound) ? r.unbound.length > 0 : typeof r.unbound === "string" && r.unbound !== ""))) || (r.shape === SELECTION && typeof r.root === "string" && lv.failedRootActs.has(`${r.root}\0${r.writer}\0${String(r.a ?? "")}`)))
 export const landGrades = memo(landGradesOf, (r, lv, maxSeq) => isCfg(r) || (((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && refsOfRow(r).some((id) => { const x = lv.byId.get(id); return x !== undefined && x.role === WALK && !BOOKKEEPING.has(x.shape) })) || (r.shape === FAILURE && (lv.sels.get(String(r.selection_ref))?.seq ?? Infinity) <= maxSeq)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 export const contextUseGrades = memo(contextUseGradesOf, (r) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || isDeadline(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === SELECTION || (r.role === DESCRIBED && Array.isArray(r.uses) && r.uses.length > 0) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 export const gapObservations = memo(gapObservationsOf, (r, lv) => isCfg(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === FAILURE && (() => { const fs = lv.sels.get(String(r.selection_ref)); return fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP) })()) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
@@ -605,7 +625,7 @@ const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
     const { consumersById } = consumptionAt(all, lv, idx, asOf, atSeq)
     for (const [artId, consumers] of consumersById) {
       const art = byId.get(artId)
-      if (art === undefined || art.seq > lim || BOOKKEEPING.has(art.shape) || isGraderRow(art) || isDeadline(art) || art.shape === "request" || art.shape === ACTIVITY_TEMPLATE) continue
+      if (art === undefined || art.seq > lim || BOOKKEEPING.has(art.shape) || isGraderRow(art) || isDeadline(art) || art.shape === "request" || art.shape === ACTIVITY_TEMPLATE || art.shape === SHAPE_SCHEMA || art.shape === SHAPE_DESCRIPTION) continue
       if (art.role !== WALK && art.role !== DESCRIBED) continue
       const prodSel = sels.get(String(art.selection_ref ?? ""))
       if (prodSel === undefined || String(prodSel.arm) !== TREATED || failed.has(prodSel.id) || typeof prodSel.root !== "string" || prodSel.root === "" || rejectedRoots.has(prodSel.root)) continue
@@ -916,7 +936,7 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
       let alpha = base.alpha, beta = base.beta
       if (t?.surprise_threshold !== undefined) {
         const s0 = t.surprise_threshold, eta = t.surprise_decay ?? 0.5
-        for (const k of mine) { const wk = weightOf(k, "cell"); if (wk <= 0) continue; const pHat = alpha / (alpha + beta), s = -(k.r * Math.log(Math.max(pHat, 1e-9)) + (1 - k.r) * Math.log(Math.max(1 - pHat, 1e-9))); if (s > s0) { const rho = Math.exp(-eta * (s - s0)); alpha = 1 + rho * Math.max(0, alpha - 1); beta = 1 + rho * Math.max(0, beta - 1) }; alpha += k.r * wk; beta += (1 - k.r) * wk }
+        for (const k of mine) { const wk = weightOf(k, "cell"); if (wk <= 0) continue; const pHat = alpha / (alpha + beta), s = -(k.r * Math.log(Math.max(pHat, 1e-9)) + (1 - k.r) * Math.log(Math.max(1 - pHat, 1e-9))); if (s > s0) { const rho = Math.exp(-eta * Math.min(1, wk) * (s - s0)); alpha = 1 + rho * Math.max(0, alpha - 1); beta = 1 + rho * Math.max(0, beta - 1) }; alpha += k.r * wk; beta += (1 - k.r) * wk }
       } else { const self = sum(mine, "cell"); alpha += self.wins; beta += self.losses }
       cached = { alpha, beta, from: mine.length > 0 ? "cell" : coarse }; ci.postMemo.set(c, cached)
     }

@@ -72,12 +72,27 @@ export const read = (q: Query, prefilter?: (r: Row) => boolean, tailLimit?: numb
   if (whereE !== undefined) for (const [k, s] of whereE) out = out.filter((r) => String(r[k]) === s)
   return out
 }
+const rootsOfJudged = (j: Row | undefined, byId: Map<string, Row>, declared: Set<string> | undefined): string[] => {
+  if (j === undefined) return []
+  if (typeof j.root === "string" && j.root !== "") return [j.root]
+  const refs = [j.input_refs].flat().filter((x) => x !== undefined).map(String)
+  const roots = refs.filter((id) => { const r = byId.get(id); return r !== undefined && (isAsk(r, declared) || r.shape === GAP) })
+  return roots.length > 0 ? roots : refs
+}
 let closedMemo: { stRef: unknown; detLen: number; schLen: number; byRule: boolean; val: Set<string> } | undefined
 const closed = (byRule = true): Set<string> => {
   const lv = liveOf(rows), st = standing(rows, seq, seq), detLen = lv.byRole.get(DETECTOR)?.length ?? 0, schLen = lv.byShape.get(SHAPE_SCHEMA)?.length ?? 0
   if (closedMemo !== undefined && closedMemo.stRef === st && closedMemo.detLen === detLen && closedMemo.schLen === schLen && closedMemo.byRule === byRule) return closedMemo.val
-  const byId = lv.byId, out = new Set<string>()
-  for (const g of st) if ((byRule || g.by !== LAPSE) && ((g.r === 1 && (g.by === PERSON || g.by === DETECTOR) && !promises(rows, byId.get(g.judged))) || (g.r === 0 && g.deadline))) for (const id of [byId.get(g.judged)?.input_refs].flat()) out.add(String(id))
+  const byId = lv.byId, declared = askShapes(), out = new Set<string>()
+  for (const g of st) {
+    if (!byRule && g.by === LAPSE) continue
+    const j = byId.get(g.judged), rids = rootsOfJudged(j, byId, declared)
+    if ((g.r === 1 && (g.by === PERSON || g.by === DETECTOR) && !promises(rows, j)) || (g.r === 0 && g.deadline)) {
+      for (const id of rids) out.add(id)
+    } else if (g.r === 0 && g.by === DETECTOR) {
+      for (const id of rids) if (byId.get(id)?.role === DETECTOR) out.add(id)
+    }
+  }
   for (const r of lv.byRole.get(DETECTOR) ?? []) if (r.r === 1 && [r.input_refs].flat().length > 0) for (const id of [r.input_refs].flat()) out.add(String(id))
   closedMemo = { stRef: st, detLen, schLen, byRule, val: out }; return out
 }
@@ -163,8 +178,41 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
     for (const f of lv.failuresBySel.get(sel) ?? []) if (f.writer === w) under(sel, f.id)
   }
   for (const r of lv.rootlessWalkFailures) if (r.writer === w) for (const id of [...[r.input_refs].flat(), ...(typeof r.root === "string" ? [r.root] : [])]) for (const i of ofRoot.get(String(id)) ?? []) keep[i]!.add(r.id)
+  const declared = askShapes()
+  roots.forEach((root, i) => {
+    if (root.shape !== "world_changed") return
+    const seenAnc = new Set<string>(keep[i]!)
+    let frontier = [root.input_refs ?? []].flat().map(String).filter((id) => id !== "" && !seenAnc.has(id))
+    for (let hop = 0; hop < 6 && frontier.length > 0; hop++) {
+      const next: string[] = []
+      for (const id of frontier) {
+        if (seenAnc.has(id)) continue
+        seenAnc.add(id)
+        const row = lv.byId.get(id)
+        if (row === undefined) continue
+        keep[i]!.add(row.id)
+        if (isAsk(row, declared) || isGapRoot(row)) {
+          for (const ps of lv.selsByRoot.get(row.id) ?? []) {
+            if (ps.writer !== w) continue
+            for (const wo of lv.walkOutputs.get(ps.id) ?? []) if (wo.writer === w) keep[i]!.add(wo.id)
+            for (const m of lv.made.get(ps.id) ?? []) if (m.shape !== ACTIVITY_TEMPLATE) keep[i]!.add(m.id)
+          }
+        }
+        for (const ref of [row.input_refs ?? []].flat().map(String)) {
+          if (ref !== "" && !seenAnc.has(ref)) next.push(ref)
+        }
+      }
+      frontier = next
+    }
+  })
   const held = new Map<string, number[]>(); keep.forEach((ids, i) => { for (const id of ids) into(held, id, i) })
-  for (const [id, idxs] of held) for (const p of lv.byInputRef.get(id) ?? []) if (p.role === PERSON) for (const i of idxs) keep[i]!.add(p.id)
+  for (const [id, idxs] of held) for (const p of lv.byInputRef.get(id) ?? []) {
+    if (p.role !== PERSON && p.role !== DETECTOR) continue
+    for (const i of idxs) {
+      if (p.role === DETECTOR && isGapRoot(roots[i]!) && p.shape === "world_changed" && isAsk(p, declared)) continue
+      keep[i]!.add(p.id)
+    }
+  }
   const recovered = lv.servedDetectors
   if (recovered.length > 0) {
     keep.forEach((own, i) => {
@@ -182,11 +230,11 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
   return keep.map((ids) => [...ids].map((id) => lv.byId.get(id)!).filter(Boolean).sort((a, b) => a.seq - b.seq))
 }
 const verifiedClosedEpisodes = (): { done: Set<string>; episodeKey: Map<string, string>; byId: Map<string, Row> } => {
-  const lv = liveOf(rows), byId = lv.byId, episodeKey = new Map<string, string>(), { ids: okClosures } = verifiedClosureIds(rows, seq)
-  const done = new Set(standing(rows, seq, seq).filter((k) => k.r === 1 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
+  const lv = liveOf(rows), byId = lv.byId, declared = askShapes(), episodeKey = new Map<string, string>(), { ids: okClosures } = verifiedClosureIds(rows, seq)
+  const done = new Set(standing(rows, seq, seq).filter((k) => k.r === 1 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => rootsOfJudged(byId.get(k.judged), byId, declared)))
   for (const r of lv.byRole.get(DETECTOR) ?? []) if (r.r === 1 && [r.input_refs].flat().length > 0) for (const id of [r.input_refs].flat()) done.add(String(id))
   if (okClosures.size > 0) forEachGapEpisode(rows, (_gapId, open, c, isClosed) => { if (!okClosures.has(c.id)) return; for (const id of open) { done.add(id); episodeKey.set(id, open[0]!) }; if (isClosed) { done.add(c.id); episodeKey.set(c.id, open[0]!) } })
-  const rejected = new Set(standing(rows, seq, seq).filter((k) => k.r === 0 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => [byId.get(k.judged)?.input_refs].flat().map(String)))
+  const rejected = new Set(standing(rows, seq, seq).filter((k) => k.r === 0 && (k.by === PERSON || k.by === DETECTOR)).flatMap((k) => rootsOfJudged(byId.get(k.judged), byId, declared)))
   for (const h of lv.endedHops.values()) {
     const o = h.output as { shape?: unknown; pushed?: unknown } | undefined
     if (o?.shape !== "gitLand" || o.pushed !== true) continue
@@ -338,14 +386,58 @@ const shared = (w: string): Row[] => {
   const arm = armOf(w)[0], asOf = typeof arm?.as_of_seq === "number" && Number.isFinite(arm.as_of_seq) ? arm.as_of_seq : Infinity
   const verified = verifiedClosedEpisodes(), scheduled = rhythmTemplates(), { admitted } = admittedEarnedTemplates(w, earned(w, verified), scheduled), declared = askShapes()
   const config = (r: Row): boolean => r.role === OWNER && r.shape !== ACTIVITY_TEMPLATE && (declared === undefined ? SHARED_UNTIL_DECLARED.has(r.shape) : !declared.has(r.shape)), out: Row[] = []
-  for (const r of lv.byRole.get(OWNER) ?? []) if (config(r)) out.push(r)
+  const SINGLETON_OWNER_SHAPES = new Set(["failure_rule", "stall_rule", "suite_bound", WAIT_BOUND])
+  const ownerLatest = new Map<string, Row>(), ownerInfra = new Map<string, Row>(), ownerPassthrough: Row[] = []
+  for (const r of lv.byRole.get(OWNER) ?? []) {
+    if (!config(r)) continue
+    const sh = r.shape
+    if (sh === "infra_window") {
+      const k = String(r.window_id ?? r.id)
+      const prev = ownerInfra.get(k)
+      if (prev === undefined || r.seq > prev.seq) ownerInfra.set(k, r)
+      continue
+    }
+    if (sh === ARM) {
+      if (String(r.vessel_id) !== w) continue
+      const k = `${ARM}|${w}`
+      const prev = ownerLatest.get(k)
+      if (prev === undefined || r.seq > prev.seq) ownerLatest.set(k, r)
+      continue
+    }
+    let key: string | undefined
+    if (sh === CHANNEL) key = `${CHANNEL}|${String(r.id)}`
+    else if (sh === REPOSITORY) key = `${REPOSITORY}|${String(r.repo ?? r.id)}`
+    else if (sh === SHAPE_SCHEMA) key = `${SHAPE_SCHEMA}|${String(r.target ?? "")}|${String(r.variant ?? "")}`
+    else if (sh === RHYTHM) key = `${RHYTHM}|${String(r.target ?? "")}|${String(r.template ?? "")}`
+    else if (sh === CREDITS) key = `${CREDITS}|${String(r.target ?? r.id)}`
+    else if (sh === REQUIRES) key = `${REQUIRES}|${String(r.for ?? "")}|${String(r.needs ?? "")}`
+    else if (sh === SHAPE_DESCRIPTION) key = `${SHAPE_DESCRIPTION}|${String(r.of ?? r.target ?? r.id)}`
+    else if (sh === HOLD_FACT) key = `${HOLD_FACT}|${String(r.reason_prefix ?? r.id)}`
+    else if (sh === "owner_seeded") key = `owner_seeded|${String(r.what ?? r.id)}`
+    else if (sh === "prior") key = `prior|${r.cell != null ? String(r.cell) : "__default__"}`
+    else if (SINGLETON_OWNER_SHAPES.has(sh)) key = `singleton|${sh}`
+    if (key !== undefined) {
+      const prev = ownerLatest.get(key)
+      if (prev === undefined || r.seq > prev.seq) ownerLatest.set(key, r)
+    } else if (r.retired !== true && r.retracted !== true) {
+      ownerPassthrough.push(r)
+    }
+  }
+  for (const r of ownerLatest.values()) if ((r.retired !== true || r.shape === RHYTHM) && r.retracted !== true) out.push(r)
+  for (const r of [...ownerInfra.values()].filter((x) => x.retired !== true && x.retracted !== true).sort((a, b) => a.seq - b.seq).slice(-3)) out.push(r)
+  for (const r of ownerPassthrough) out.push(r)
   const latestDescSchemas = new Map<string, Row>(), supersededTargets = new Set<string>()
   for (const r of lv.byShape.get(SHAPE_SCHEMA) ?? []) if (r.role === DESCRIBED && r.seq <= asOf && isValidOpenSchema(r)) { const key = `${String(r.target ?? "")}|${String(r.variant ?? "")}`, prev = latestDescSchemas.get(key); if (prev === undefined || r.seq > prev.seq) latestDescSchemas.set(key, r) }
   for (const r of latestDescSchemas.values()) if (r.retired !== true) for (const sup of [r.supersedes ?? []].flat()) if (typeof sup === "string" && sup.trim() !== "") supersededTargets.add(sup.trim())
   const schemaStats = latestDescSchemas.size > 0 ? allSchemaOwnStats(rows, asOf, seq) : new Map(), pIn = (r: Row): string => { const f = [r.inputs ?? []].flat()[0]; return typeof f === "string" ? f : typeof (f as { shape?: unknown } | null)?.shape === "string" ? String((f as { shape: string }).shape) : "" }
   const keptSch = [...latestDescSchemas.values()].filter((r) => { const t = String(r.target ?? ""), st = schemaStats.get(t); return r.retired !== true && (t === "" || !supersededTargets.has(t)) && (st === undefined || !isRetiredByNegativeLift(st)) }).sort((a, b) => { const sa = schemaStats.get(String(a.target ?? "")), sb = schemaStats.get(String(b.target ?? "")); return (Number((sb?.alpha ?? 1) > 1) - Number((sa?.alpha ?? 1) > 1)) || ((sb?.rate ?? 0.5) - (sa?.rate ?? 0.5)) || (b.seq - a.seq) })
   const schByIn = new Map<string, number>(); for (const r of keptSch) { const k = pIn(r), c = schByIn.get(k) ?? 0; if (c >= MAX_FRESH_TEMPLATES) continue; schByIn.set(k, c + 1); out.push(r) }
-  for (const r of lv.byShape.get(SHAPE_DESCRIPTION) ?? []) if (r.role === DESCRIBED && r.seq <= asOf) out.push(r)
+  const latestDescShapeDesc = new Map<string, Row>()
+  for (const r of lv.byShape.get(SHAPE_DESCRIPTION) ?? []) if (r.role === DESCRIBED && r.seq <= asOf) {
+    const k = String(r.of ?? r.target ?? r.id), prev = latestDescShapeDesc.get(k)
+    if (prev === undefined || r.seq > prev.seq) latestDescShapeDesc.set(k, r)
+  }
+  for (const r of latestDescShapeDesc.values()) if (r.retired !== true && r.retracted !== true) out.push(r)
   const tplFirstShapes = new Set<string>(), waitWalk = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).some((t) => t.role === WALK && t.retired !== true && !admitted.has(t.id) && ![lv.byId.get(String(t.selection_ref))?.root, lv.byId.get(String(t.selection_ref))?.pool_refs, lv.byId.get(String(t.selection_ref))?.input_refs, t.root, t.input_refs].flat().some((id) => verified.done.has(String(id))))
   for (const r of lv.byShape.get(ACTIVITY_TEMPLATE) ?? []) { const s0 = String(([r.calls].flat()[0] as { shape?: unknown } | undefined)?.shape ?? ""); if ((r.role === DESCRIBED || r.role === WALK) && s0 !== "" && !admitted.has(r.id) && !scheduled.has(r.id)) tplFirstShapes.add(s0); if (((r.role === DESCRIBED || r.role === OWNER || r.role === WALK) && scheduled.has(r.id)) || ((r.role === DESCRIBED || r.role === WALK) && r.seq <= asOf && admitted.has(r.id))) out.push(r) }
   out.sort((a, b) => a.seq - b.seq); sharedCache = { w, firstId: lv.firstId, len: rows.length, rows: out, done: verified.done, tplFirstShapes, keepsUp: curKeepsUp(), waitWalk }; return out
