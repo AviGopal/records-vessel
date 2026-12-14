@@ -42,4 +42,36 @@ describe("records-vessel isCleanEarnedTemplate array index placeholders", () => 
     } as any
     expect(isCleanEarnedTemplate(bad)).toBe(false)
   })
+
+  test("[MUST-FAIL] episode rootRows excludes passive exposure/horizonObservation rows and sibling detector asks while bridging ancestor answer+outcome", async () => {
+    const { write, episodes } = await import("../src/store")
+    write({ shape: "shape_schema", target: "request", inputs: [{ shape: "world_changed", ask: true }], schema: { type: "object" }, input_refs: [] }, "owner", "owner")
+    const personAsk = write({ shape: "world_changed", what: "watch feed", input_refs: [] }, "u1", "person").body as any
+    const selP = write({ shape: "selection", a: "call/shape_bind", root: personAsk.id, pool_refs: [personAsk.id], input_refs: [personAsk.id] }, "walk-vessel", "walk").body as any
+    const scratchOut = write({ shape: "boundedShellResult", stdout: "scratch", selection_ref: selP.id, root: personAsk.id, input_refs: [personAsk.id] }, "walk-vessel", "walk").body as any
+    const ansP = write({ shape: "answer", text: "raw ids only", selection_ref: selP.id, root: personAsk.id, input_refs: [personAsk.id] }, "described-shape-vessel", "described").body as any
+    const negOut = write({ shape: "outcome", r: 0, why: "need titles", input_refs: [ansP.id] }, "u1", "person").body as any
+    const bs = write({ shape: "boundShape", shape_name: "hz_feed", input_refs: [personAsk.id] }, "horizon-vessel", "detector").body as any
+    const detW1 = write({ shape: "world_changed", bound_shape: "hz_feed", what: "tick 1", input_refs: [bs.id, personAsk.id] }, "horizon-vessel", "detector").body as any
+    const detW2 = write({ shape: "world_changed", bound_shape: "hz_feed", what: "tick 2", input_refs: [bs.id, personAsk.id] }, "horizon-vessel", "detector").body as any
+    const exp = write({ shape: "exposure", shown: [{ id: personAsk.id, shape: "world_changed" }, { id: ansP.id, shape: "answer" }], input_refs: [personAsk.id, ansP.id, detW1.id] }, "u1", "person").body as any
+    const hObs = write({ shape: "horizonObservation", bound_shape: "hz_feed", digest: "abc", input_refs: [bs.id] }, "horizon-vessel", "detector").body as any
+
+    const eps = episodes("walk-vessel", true)
+    const pEp = eps.roots.find((e) => e.root.id === personAsk.id)
+    expect(pEp).toBeDefined()
+    expect(pEp!.rows.map((r) => r.id)).not.toContain(exp.id)
+    expect(pEp!.rows.map((r) => r.id)).not.toContain(hObs.id)
+
+    const w1Ep = eps.roots.find((e) => e.root.id === detW1.id)
+    expect(w1Ep).toBeDefined()
+    const w1Ids = w1Ep!.rows.map((r) => r.id)
+    expect(w1Ids).toContain(personAsk.id)
+    expect(w1Ids).toContain(ansP.id)
+    expect(w1Ids).toContain(negOut.id)
+    expect(w1Ids).not.toContain(scratchOut.id)
+    expect(w1Ids).not.toContain(detW2.id)
+    expect(w1Ids).not.toContain(exp.id)
+    expect(w1Ids).not.toContain(hObs.id)
+  })
 })

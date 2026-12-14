@@ -194,8 +194,14 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
         if (isAsk(row, declared) || isGapRoot(row)) {
           for (const ps of lv.selsByRoot.get(row.id) ?? []) {
             if (ps.writer !== w) continue
-            for (const wo of lv.walkOutputs.get(ps.id) ?? []) if (wo.writer === w) keep[i]!.add(wo.id)
-            for (const m of lv.made.get(ps.id) ?? []) if (m.shape !== ACTIVITY_TEMPLATE) keep[i]!.add(m.id)
+            if (root.role !== DETECTOR) {
+              for (const wo of lv.walkOutputs.get(ps.id) ?? []) if (wo.writer === w) keep[i]!.add(wo.id)
+            }
+            for (const m of lv.made.get(ps.id) ?? []) {
+              if (m.shape === ACTIVITY_TEMPLATE) continue
+              if (root.role === DETECTOR && m.shape !== "answer") continue
+              keep[i]!.add(m.id)
+            }
           }
         }
         for (const ref of [row.input_refs ?? []].flat().map(String)) {
@@ -208,8 +214,9 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
   const held = new Map<string, number[]>(); keep.forEach((ids, i) => { for (const id of ids) into(held, id, i) })
   for (const [id, idxs] of held) for (const p of lv.byInputRef.get(id) ?? []) {
     if (p.role !== PERSON && p.role !== DETECTOR) continue
+    if (p.shape === "exposure" || p.shape === "horizonObservation") continue
     for (const i of idxs) {
-      if (p.role === DETECTOR && isGapRoot(roots[i]!) && p.shape === "world_changed" && isAsk(p, declared)) continue
+      if (p.role === DETECTOR && p.id !== roots[i]!.id && p.shape === "world_changed" && isAsk(p, declared)) continue
       keep[i]!.add(p.id)
     }
   }
