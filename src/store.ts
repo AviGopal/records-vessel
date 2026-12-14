@@ -270,12 +270,13 @@ const isCleanEarnedTemplateRaw = (t: Row): boolean => {
     if (!Array.isArray(sig.where)) return false
     if (sig.where.some((w) => w !== null && w !== undefined && (typeof w !== "object" || Array.isArray(w)))) return false
   }
+  const SEG_KEY = (f: string): boolean => FIELD_KEY.test(f) || /^\d+$/.test(f)
   const bad = (v: unknown): boolean => {
     if (typeof v === "string") {
       if (v.includes("/walk-trees/") || v.includes("/tmp/")) return true; let err = false
       const rest = v.replace(/\{\{([\s\S]*?)\}\}/g, (_m, raw: string) => {
         const s = raw.trim(); if (s !== "" && GO_ACTION(s)) return ""
-        if (!s.endsWith(".")) { const k = s.replace(/\[(\d+)\]/g, ".$1").split(".").filter((x) => x.length > 0); if ((k[0] === "sig" && k[1] === "in" && /^\d+$/.test(k[2] ?? "") && k.length >= 4 && k.slice(3).every((f) => FIELD_KEY.test(f))) || (k[0] === "calls" && /^\d+$/.test(k[1] ?? "") && k[2] === "output" && k.length >= 3 && k.slice(3).every((f) => FIELD_KEY.test(f)))) return "" }
+        if (!s.endsWith(".")) { const k = s.replace(/\[(\d+)\]/g, ".$1").split(".").filter((x) => x.length > 0); if ((k[0] === "sig" && k[1] === "in" && /^\d+$/.test(k[2] ?? "") && k.length >= 4 && k.slice(3).every(SEG_KEY)) || (k[0] === "calls" && /^\d+$/.test(k[1] ?? "") && k[2] === "output" && k.length >= 3 && k.slice(3).every(SEG_KEY))) return "" }
         err = true; return ""
       })
       return err || rest.includes("{{") || rest.includes("}}")
