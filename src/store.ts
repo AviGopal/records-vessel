@@ -79,10 +79,10 @@ const rootsOfJudged = (j: Row | undefined, byId: Map<string, Row>, declared: Set
   const roots = refs.filter((id) => { const r = byId.get(id); return r !== undefined && (isAsk(r, declared) || r.shape === GAP) })
   return roots.length > 0 ? roots : refs
 }
-let closedMemo: { stRef: unknown; detLen: number; schLen: number; byRule: boolean; val: Set<string> } | undefined
+let closedMemo: { stRef: unknown; detLen: number; schLen: number; outLen: number; byRule: boolean; val: Set<string> } | undefined
 const closed = (byRule = true): Set<string> => {
-  const lv = liveOf(rows), st = standing(rows, seq, seq), detLen = lv.byRole.get(DETECTOR)?.length ?? 0, schLen = lv.byShape.get(SHAPE_SCHEMA)?.length ?? 0
-  if (closedMemo !== undefined && closedMemo.stRef === st && closedMemo.detLen === detLen && closedMemo.schLen === schLen && closedMemo.byRule === byRule) return closedMemo.val
+  const lv = liveOf(rows), st = standing(rows, seq, seq), detLen = lv.byRole.get(DETECTOR)?.length ?? 0, schLen = lv.byShape.get(SHAPE_SCHEMA)?.length ?? 0, outLen = lv.byShape.get(OUTCOME)?.length ?? 0
+  if (closedMemo !== undefined && closedMemo.stRef === st && closedMemo.detLen === detLen && closedMemo.schLen === schLen && closedMemo.outLen === outLen && closedMemo.byRule === byRule) return closedMemo.val
   const byId = lv.byId, declared = askShapes(), out = new Set<string>()
   for (const g of st) {
     if (!byRule && g.by === LAPSE) continue
@@ -93,8 +93,27 @@ const closed = (byRule = true): Set<string> => {
       for (const id of rids) if (byId.get(id)?.role === DETECTOR) out.add(id)
     }
   }
+  for (const o of lv.byShape.get(OUTCOME) ?? []) {
+    const rVal = Number(o.r)
+    if (rVal !== 0 && rVal !== 1) continue
+    const cRefs = [o.root, ...(Array.isArray(o.input_refs) ? o.input_refs : [o.input_refs])].filter((x) => x !== undefined && x !== null && x !== "").map(String)
+    if (o.role === PERSON && rVal === 0) {
+      for (const id of cRefs) {
+        const ref = byId.get(id)
+        if (ref !== undefined && isAsk(ref, declared)) {
+          out.add(id)
+          for (const rid of rootsOfJudged(ref, byId, declared)) out.add(rid)
+        }
+      }
+    } else if (o.role === DETECTOR) {
+      for (const id of cRefs) {
+        const ref = byId.get(id)
+        if (ref !== undefined && ref.role === DETECTOR && isAsk(ref, declared)) out.add(id)
+      }
+    }
+  }
   for (const r of lv.byRole.get(DETECTOR) ?? []) if (r.r === 1 && [r.input_refs].flat().length > 0) for (const id of [r.input_refs].flat()) out.add(String(id))
-  closedMemo = { stRef: st, detLen, schLen, byRule, val: out }; return out
+  closedMemo = { stRef: st, detLen, schLen, outLen, byRule, val: out }; return out
 }
 const holdOf = (r: Row): { hold: boolean; reason: string } => { const m = metaOf(r); return { hold: r.operator_hold === true || m.operator_hold === true, reason: String(r.operator_hold_reason ?? m.operator_hold_reason ?? "") } }
 type Fact = { id: string; prefix: string; fact: Record<string, unknown> }

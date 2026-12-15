@@ -5,6 +5,7 @@ import type { Row } from "./store"
 
 export const SUMMARY_INPUTS = {
   type: "object", required: ["shape", "summarize"], additionalProperties: false,
+  "x-pure-read": true, "x-introspection": true,
   properties: {
     shape: { type: "string", minLength: 1, maxLength: 80, description: "The shape whose rows to count." },
     summarize: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 80 }, description: "The fields to count: dotted paths into a row (pointer.type); a list counts each element." },
@@ -18,6 +19,7 @@ export const SUMMARY_DESCRIPTION = "Counts what the rows of one shape hold, with
 export const SUMMARY_ANSWERS = "{shape, count, newest_seq, fields: {<path>: {distinct, missing, long, withheld, top: [[value, n], …]} | {refused}}, held?: false, served_by?: [vessel id, …]}: held false when records holds no row of the shape, with the vessels that serve it as a call"
 export const READ_INPUTS = {
   type: "object", additionalProperties: false,
+  "x-pure-read": true, "x-introspection": true,
   properties: {
     shape: { type: "string", minLength: 1, maxLength: 80, description: "Filter rows to this shape (e.g. selection, hop, failure, activity_template, gap)." },
     ids: { type: "array", items: { type: "string" }, description: "Fetch exact rows by id." },
@@ -37,6 +39,7 @@ export const READ_INPUTS = {
 export const READ_DESCRIPTION = "Reads shaped impulses from the WAL (records, traces, selections, hops, failures, activity_templates, schemas, gaps) narrowed by at least one of shape, ids, refs_to, where, or limit. Returns a recordReadResult impulse with the matching rows."
 export const POSTERIOR_INPUTS = {
   type: "object", required: ["cells", "as_of_seq"], additionalProperties: false,
+  "x-pure-read": true, "x-introspection": true,
   properties: {
     cells: { type: "array", minItems: 1, maxItems: 64, items: { type: "string", minLength: 1 }, description: "Selection, template, or context cells to fold posteriors for (e.g. run/<tplId>|..., produce/<shape>/<ch>|..., context|<target>|<shape>)." },
     as_of_seq: { type: "integer", minimum: 0, description: "Fold grades up to this sequence number." },

@@ -74,4 +74,28 @@ describe("records-vessel isCleanEarnedTemplate array index placeholders", () => 
     expect(w1Ids).not.toContain(exp.id)
     expect(w1Ids).not.toContain(hObs.id)
   })
+
+  test("[MUST-FAIL] unanswered detector and person asks closed by exogenous r=0 outcome exit openRoots without polluting posteriors", async () => {
+    const { write, episodes, rows } = await import("../src/store")
+    const { foldFrom } = await import("../src/fold")
+    write({ shape: "shape_schema", target: "request", inputs: [{ shape: "world_changed", ask: true }], schema: { type: "object" }, input_refs: [] }, "owner", "owner")
+    const detAsk = write({ shape: "world_changed", bound_shape: "hz_feed", what: "outage tick", input_refs: [] }, "horizon-vessel", "detector").body as any
+    const personAsk = write({ shape: "world_changed", what: "cancelled ask", input_refs: [] }, "u1", "person").body as any
+
+    const before = episodes("walk-vessel", true).roots.map((e) => e.root.id)
+    expect(before).toContain(detAsk.id)
+    expect(before).toContain(personAsk.id)
+
+    write({ shape: "outcome", r: 0, root: detAsk.id, why: "superseded_novelty_ask", input_refs: [detAsk.id] }, "horizon-vessel", "detector")
+    write({ shape: "outcome", r: 0, root: personAsk.id, why: "cancelled", input_refs: [personAsk.id] }, "u1", "person")
+
+    const after = episodes("walk-vessel", true).roots.map((e) => e.root.id)
+    expect(after).not.toContain(detAsk.id)
+    expect(after).not.toContain(personAsk.id)
+
+    const head = rows.at(-1)!.seq
+    const [p] = foldFrom(rows, ["produce/request/ch1|world_changed,asker:detector"], head, head)
+    expect(p?.alpha).toBe(1)
+    expect(p?.beta).toBe(1)
+  })
 })
