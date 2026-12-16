@@ -5,7 +5,7 @@ import { DATA_DIR } from "./config"
 import { rowsIn } from "./rows-file"
 import { deadlineAsks, declaredAsks, exogenous, isAsk, isDeadline, isValidOpenSchema, OWNER_SHAPES, RESERVED_OPEN_TARGETS } from "./asks"
 import { LAPSE, allSchemaOwnStats, allTemplateOwnStats, blames, computeStability, consumptionInfoAt, gapObservations, grades, indexOf, liveOf, noteRefold, openPersonWaits, outcomeSchemaOf, personWait, promises, standing } from "./fold"
-import { ACTIVITY_TEMPLATE, ARM, ASK_STATE, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, OUTCOME, OWNER, PERSON, PERSON_WAIT, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WAIT_BOUND, WALK } from "./shapes"
+import { ACTIVITY_TEMPLATE, ARM, ASK_STATE, CHANNEL, CREDITS, DESCRIBED, DETECTOR, FAILURE, GAP, GAP_OBSERVATION, HOLD_FACT, HOP, INFRA_WINDOW, OUTCOME, OWNER, PERSON, PERSON_WAIT, REPOSITORY, REQUIRES, RHYTHM, SELECTION, SHAPE_DESCRIPTION, SHAPE_SCHEMA, STABILITY, TREATED, WAIT_BOUND, WALK } from "./shapes"
 
 export type Row = { shape: string; id: string; seq: number; t: string; writer: string; role: string; input_refs: string[]; [k: string]: unknown }
 export type Query = { shape?: string; ids?: string[]; after_seq?: number; refs_to?: string; where?: Record<string, unknown>; episode?: string; roots?: string; calls?: string[] | "all"; latest_by?: string; root?: string; call_id?: string; output?: boolean; head?: boolean; has?: string; stored?: boolean; limit?: number; omit?: Record<string, string[]>; arm?: string }
@@ -137,7 +137,7 @@ const openGaps = (from: Row[]): Row[] => {
   const lv = liveOf(from)
   if (from === rows && openGapsCache !== undefined && openGapsCache.firstId === lv.firstId && openGapsCache.len <= rows.length) {
     let dirty = false
-    for (let i = openGapsCache.len; i < rows.length; i++) { const r = rows[i]!, fs = r.shape === FAILURE ? lv.sels.get(String(r.selection_ref)) : undefined; if (r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === ACTIVITY_TEMPLATE || (r.shape === FAILURE && (fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) || (r.role === OWNER && (r.shape === HOLD_FACT || r.shape === REPOSITORY || r.shape === CREDITS)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === SELECTION && [r.root, r.pool_refs, r.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) { dirty = true; break } }
+    for (let i = openGapsCache.len; i < rows.length; i++) { const r = rows[i]!, fs = r.shape === FAILURE ? lv.sels.get(String(r.selection_ref)) : undefined; if (r.shape === GAP || r.shape === GAP_OBSERVATION || r.shape === ACTIVITY_TEMPLATE || (r.shape === FAILURE && (fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) || (r.role === OWNER && (r.shape === HOLD_FACT || r.shape === REPOSITORY || r.shape === CREDITS || r.shape === INFRA_WINDOW)) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === SELECTION && [r.root, r.pool_refs, r.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP))) { dirty = true; break } }
     if (!dirty) { openGapsCache.len = rows.length; return openGapsCache.val }
   }
   const latest = new Map<string, Row>(), facts = holdFacts(), latestRepos = new Map<string, Row>()

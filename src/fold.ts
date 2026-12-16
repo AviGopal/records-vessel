@@ -368,6 +368,20 @@ const gapObservationsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => 
   const hopsAt = atSeq >= lv.maxSeq ? { started: lv.startedHops, ended: lv.endedHops } : (() => { const started = new Map<string, Row>(), ended = new Map<string, Row>(); for (const r of upTo(lv.byShape.get(HOP), atSeq, lv.maxSeq)) if (r.role === WALK) { if (r.phase === "started") started.set(String(r.call_id), r); else if (r.phase === "ended") ended.set(String(r.call_id), r) }; return { started, ended } })()
   const byGap = new Map<string, Row[]>(), epOf = (gRows: Row[], latestGap: Row) => { let since = 0, epSince = 0, epRows: Row[] = [], epOpen: string[] = []; for (const gr of gRows) { if (gr.status === "open") { if (closerRed(gr)) since = gr.seq; epRows.push(gr); epOpen.push(gr.id); epSince = since } else { epRows.push(gr); epSince = since; if (gr.id !== latestGap.id) { since = gr.seq; epRows = []; epOpen = [] } } }; return { epSince, epIds: new Set(epRows.map((r) => r.id)), epOpen, hasRepo: epRows.some((r) => typeof r.repo === "string" && r.repo !== "") } }
   for (const r of upTo(lv.byShape.get(GAP), atSeq, lv.maxSeq).filter((x) => x.role === DETECTOR && x.gap_id !== undefined).sort((a, b) => a.seq - b.seq)) pushTo(byGap, String(r.gap_id), r)
+  const installSeqByCommit = new Map<string, number>(), installSeqsByRepo = new Map<string, number[]>()
+  for (const r of upTo(lv.byShape.get(INFRA_WINDOW), lim, lv.maxSeq).filter((x) => x.role === OWNER && x.retracted !== true && x.retired !== true).sort((a, b) => a.seq - b.seq)) {
+    const seenRepos = new Set<string>()
+    for (const entry of [r.installed ?? []].flat()) {
+      if (typeof entry !== "object" || entry === null) continue
+      const obj = entry as { repo?: unknown; commit?: unknown; head?: unknown; sha?: unknown }
+      for (const k of [obj.commit, obj.head, obj.sha]) {
+        if (typeof k === "string" && k !== "" && !installSeqByCommit.has(k)) installSeqByCommit.set(k, r.seq)
+      }
+      if (typeof obj.repo === "string" && obj.repo !== "") seenRepos.add(obj.repo)
+    }
+    for (const rp of [r.repos ?? []].flat()) if (typeof rp === "string" && rp !== "") seenRepos.add(rp)
+    for (const rp of seenRepos) pushTo(installSeqsByRepo, rp, r.seq)
+  }
   const descVerdicts = upTo(lv.byRole.get(DESCRIBED), atSeq, lv.maxSeq).filter((r) => (r.r === 0 || r.r === 1) && typeof r.tree === "string" && r.tree !== ""), seenPair = new Map<string, number>(), out: Grade[] = []
   for (const eh of endedObs) {
     const st = hopsAt.started.get(String(eh.call_id)), s = st !== undefined ? sels.get(String(st.selection_ref)) : sels.get(String(eh.selection_ref)), obs = eh.output as Record<string, unknown> | undefined
@@ -384,12 +398,22 @@ const gapObservationsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => 
     if (allTrue && obs.before === "failed" && obs.after === "passed" && landInEp) {
       seenPair.set(pairKey, latestGap.seq); const weights = creditWeights(idx, landSel!.id, t, { by: DETECTOR, r: 1 }, isGraderRow); weights.set(String(s.cell), Math.max(weights.get(String(s.cell)) ?? 0, 1))
       out.push({ id: latestGap.id, originId: eh.id, ok: true, r: 1, judged: landSel!.id, key: `gapObs|${eh.id}`, cells: new Set(weights.keys()), weights, by: DETECTOR, deadline: false, episodeGapKey }); calibrateVerdicts(true)
+      const landedRepo = String(landOut.repo ?? latestGap.repo ?? "")
+      const installSeq = installSeqByCommit.get(commit)
+        ?? (landedRepo !== "" ? (installSeqsByRepo.get(landedRepo) ?? []).find((sq) => sq >= le!.seq) : undefined)
       const durWinS = t?.durability_window_s
-      if (durWinS !== undefined && durWinS > 0) {
-        const closedSeq = allGapRows.find((r) => r.seq >= eh.seq && r.seq <= asOf && r.status !== "open")?.seq, ehMs = Date.parse(String(eh.t ?? ""))
-        const reopen = allGapRows.find((r) => r.seq > eh.seq && r.seq <= asOf && r.status === "open" && ((closedSeq !== undefined && r.seq > closedSeq) || closerRed(r)) && ((Number.isFinite(ehMs) && Number.isFinite(Date.parse(String(r.t ?? "")))) ? (Date.parse(String(r.t)) - ehMs) <= durWinS * 1000 : true))
-        if (reopen !== undefined) { const dw = creditWeights(idx, landSel!.id, t, { by: DETECTOR, r: 0 }, isGraderRow); out.push({ id: reopen.id, ok: true, r: 0, judged: landSel!.id, key: `durability|${eh.id}|${reopen.id}`, cells: new Set(dw.keys()), weights: dw, by: DETECTOR, deadline: false, episodeGapKey }) }
-      }
+      const closedSeq = allGapRows.find((r) => r.seq >= eh.seq && r.seq <= asOf && r.status !== "open")?.seq, ehMs = Date.parse(String(eh.t ?? ""))
+      const reopen = allGapRows.find((r) => {
+        if (!(r.seq > eh.seq && r.seq <= asOf && r.status === "open")) return false
+        const rMs = Date.parse(String(r.t ?? ""))
+        const inDurWin = durWinS !== undefined && durWinS > 0 && ((Number.isFinite(ehMs) && Number.isFinite(rMs)) ? (rMs - ehMs) <= durWinS * 1000 : true)
+        const classicReopen = inDurWin && (((closedSeq !== undefined && r.seq > closedSeq && (installSeq === undefined || r.seq > installSeq)) || closerRed(r)))
+        const postDeployReopen =
+          (r.post_deploy_falsified === true && (durWinS === undefined || durWinS > 0) && r.seq > (installSeq ?? eh.seq)) ||
+          (inDurWin && installSeq !== undefined && r.seq > installSeq && typeof r.last_seq === "number" && r.last_seq > installSeq)
+        return classicReopen || postDeployReopen
+      })
+      if (reopen !== undefined) { const dw = creditWeights(idx, landSel!.id, t, { by: DETECTOR, r: 0 }, isGraderRow); out.push({ id: reopen.id, ok: true, r: 0, judged: landSel!.id, key: `durability|${eh.id}|${reopen.id}`, cells: new Set(dw.keys()), weights: dw, by: DETECTOR, deadline: false, episodeGapKey }) }
     } else if (runnable && landInEp && obs.before === "failed" && (obs.after === "failed" || !allTrue)) {
       seenPair.set(pairKey, latestGap.seq); const weights = creditWeights(idx, landSel!.id, t, { by: DETECTOR, r: 0 }, isGraderRow)
       out.push({ id: latestGap.id, originId: eh.id, ok: true, r: 0, judged: landSel!.id, key: `gapObs|${eh.id}`, cells: new Set(weights.keys()), weights, by: DETECTOR, deadline: false, episodeGapKey }); calibrateVerdicts(false)
