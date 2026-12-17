@@ -207,7 +207,7 @@ const creditWeights = (
   t: Travel | undefined,
   origin: { by: string; r: number },
   stopAt?: (r: Row) => boolean,
-  extra?: { coinedTargets?: Set<string>; consumedIds?: Set<string> },
+  extra?: { coinedTargets?: Set<string>; consumedIds?: Set<string>; dist?: Map<string, number> },
 ): Map<string, number> => {
   const weights = new Map<string, number>()
   const { byId, sels, made, failed, childTemplates } = index
@@ -235,7 +235,7 @@ const creditWeights = (
   const bump = (cell: string, g: number): void => {
     weights.set(cell, Math.max(weights.get(cell) ?? 0, g))
   }
-  const dist = t === undefined ? new Map([[startId, 1]]) : reached(index, startId, t, origin, stopAt)
+  const dist = extra?.dist ?? (t === undefined ? new Map([[startId, 1]]) : reached(index, startId, t, origin, stopAt))
   for (const [id, g] of dist) {
     const x = byId.get(id)
     if (x === undefined || x.shape !== SELECTION || String(x.arm) !== TREATED || failed.has(id)) continue
@@ -250,6 +250,12 @@ const creditWeights = (
   return weights
 }
 const observerKeyOf = (r: Row): string => `observer:${String(r.shape)}|${String(r.user_id ?? r.writer)}@${String(r.vessel_id ?? r.writer)}`
+const rootsOfStandingJudged = (j: Row | undefined, sels: Map<string, Row>): string[] => {
+  if (j === undefined) return []
+  if (j.shape === SELECTION) return typeof j.root === "string" && j.root !== "" ? [j.root] : []
+  const r = sels.get(String(j.selection_ref))?.root
+  return [...new Set([...refsOfRow(j), ...(typeof r === "string" && r !== "" ? [r] : [])])]
+}
 const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const lv = liveOf(all), idx = indexAt(all, atSeq), { byId, sels } = idx, declared = declaredAsks(upTo(lv.byShape.get(SHAPE_SCHEMA), atSeq, lv.maxSeq)), treated = (id: unknown) => String(sels.get(String(id))?.arm) === TREATED
   const oSchema = outcomeSchemaOf(all, atSeq), entries: unknown[] | undefined = oSchema ? [oSchema.context ?? []].flat() : undefined
@@ -263,14 +269,102 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const exempt = (o: Row, j: Row | undefined): boolean => { if (o.role === PERSON || j === undefined || !promises(all, j, atSeq)) return false; const asks = refsOfRow(j).filter((id) => isAsk(byId.get(id), declared)); return asks.length > 0 && asks.every((ask) => { const at = firstDeadline(ask); return at === undefined || at > Date.parse(String(o.t)) }) }
   const coinedTargets = coinedTargetsAt(lv, atSeq)
   const consForGrades = coinedTargets.size > 0 ? consumptionAt(all, lv, idx, asOf, atSeq).consumedIds : undefined
+  const consumed = consumedOf(idx)
   const real = upTo(lv.byShape.get(OUTCOME), Math.min(asOf, atSeq), lv.maxSeq).filter((r) => GRADERS.has(r.role)).map((o): Grade => {
     const saw = [o.input_refs].flat().map((id) => byId.get(String(id))), answers = saw.filter((r) => r !== undefined && r.role === DESCRIBED && r.shape !== OUTCOME && gradable(r)), named = [o.evidence_refs].flat().filter((id) => id !== undefined).map(String)
+    if (o.role === DETECTOR && typeof o.r === "number" && Number(o.r) === 0 && answers.length === 0 && named.length === 0) {
+      const askIds = [...new Set([o.root, ...refsOfRow(o)].filter((x): x is string => typeof x === "string" && x !== ""))]
+      const detAsks = askIds.map((id) => byId.get(id)).filter((ref): ref is Row => ref !== undefined && ref.role === DETECTOR && isAsk(ref, declared))
+      if (detAsks.length === 1) {
+        const askRow = detAsks[0]!
+        const isPriorAns = (d: Row): boolean => d.seq < o.seq && d.role === DESCRIBED && d.shape !== OUTCOME && !isDeadline(d) && gradable(d)
+        const hadAns = (lv.byInputRef.get(askRow.id) ?? []).some(isPriorAns) || (lv.selsByRoot.get(askRow.id) ?? []).some((x) => x.seq < o.seq && (idx.made.get(x.id) ?? []).some(isPriorAns))
+        if (!hadAns) {
+          const rootSels = (lv.selsByRoot.get(askRow.id) ?? []).filter((x) => x.seq < o.seq && String(x.arm) === TREATED && !idx.failed.has(x.id) && typeof x.cell === "string" && x.cell !== "" && !isIdleCell(x.cell)).sort((a, b) => a.seq - b.seq)
+          const lastSel = rootSels[rootSels.length - 1]
+          const refused = lastSel === undefined ? "untreated" : overtaken(askRow.id, o.seq) ? "person_later" : waitingAt(askRow.id, o.seq) ? "person_wait" : undefined
+          const weights = new Map<string, number>()
+          if (refused === undefined && lastSel !== undefined) {
+            const m = rootSels.length
+            for (const rs of rootSels) {
+              const sw = creditWeights(idx, rs.id, travel, { by: DETECTOR, r: 0 }, undefined, { coinedTargets, consumedIds: consForGrades })
+              for (const [c, gVal] of sw) weights.set(c, Math.min(1, (weights.get(c) ?? 0) + gVal / m))
+            }
+          }
+          return { id: o.id, ok: refused === undefined, r: 0, judged: lastSel?.id ?? askRow.id, key: `${o.writer}|${askRow.id}`, cells: new Set(weights.keys()), weights, by: DETECTOR, deadline: false, ...(refused ? { refused } : {}) }
+        }
+      }
+    }
     const judged = named.length > 0 ? answers.filter((a) => named.includes(String(a?.id))) : answers, j = judged[0], s = sels.get(String(j?.selection_ref))
     const extGrader = o.role === PERSON || o.role === DETECTOR
     const ours = extGrader || [j?.input_refs].flat().some((id) => saw.some((r) => r !== undefined && r.id === String(id) && GIVEN.has(r.role))), clean = saw.every((r) => r !== undefined && (GIVEN.has(r.role) || answers.includes(r) || given(r)))
     const r = Number(o.r), deadline = j !== undefined && typeof j.within_ms === "number" && typeof j.at === "number", timely = !deadline || (r === 0 && Date.parse(String(o.t)) >= Number(j?.at)), lapse = deadline && r === 0 && timely
     const refused = !(typeof o.r === "number" && Number.isFinite(r) && r >= 0 && r <= 1) ? "r" : judged.length !== 1 || !ours ? "judged" : s === undefined || !treated(s.id) || (!extGrader && !treated(o.selection_ref)) ? "untreated" : exempt(o, j) ? "exempt" : !extGrader && !(clean || lapse) ? "unclean" : !timely ? "untimely" : deadline && !extGrader ? "by_rule" : (lapse || o.role === DETECTOR) && refsOfRow(j).some((req) => overtaken(req, o.seq)) ? "person_later" : lapse && refsOfRow(j).some((req) => waitingAt(req, o.seq)) ? "person_wait" : undefined
-    const weights = refused === undefined && s !== undefined ? creditWeights(idx, s.id, travel, { by: String(o.role), r }, undefined, { coinedTargets, consumedIds: consForGrades }) : new Map<string, number>()
+    let weights = new Map<string, number>()
+    if (refused === undefined && s !== undefined) {
+      const origin = { by: String(o.role), r }
+      if (!(r > 0 && travel !== undefined)) {
+        weights = creditWeights(idx, s.id, travel, origin, undefined, { coinedTargets, consumedIds: consForGrades })
+      } else {
+        const dist = reached(idx, s.id, travel, origin)
+        const crosses = CROSSES.has(origin.by)
+        const directExec: string[] = [], directOther: string[] = [], seenDirect = new Set<string>([s.id])
+        if (travel.depth >= 1 && travel.gamma > 0) {
+          for (const x of consumed(s)) {
+            const p = byId.get(x)?.selection_ref
+            if (typeof p !== "string" || seenDirect.has(p)) continue
+            const pSel = sels.get(p)
+            if (pSel === undefined || pSel.seq >= s.seq) continue
+            const pa = String(pSel.a ?? "")
+            if (pa.startsWith("run/") && idx.failed.has(p)) continue
+            if (!crosses && typeof s.root === "string" && typeof pSel.root === "string" && s.root !== pSel.root) continue
+            seenDirect.add(p)
+            if ((pa.startsWith("call/") || pa.startsWith("run/")) && String(pSel.arm) === TREATED && !idx.failed.has(p)) directExec.push(p)
+            else directOther.push(p)
+          }
+        }
+        let execTips = directExec
+        if (directExec.length >= 2) {
+          const subT = { ...travel, depth: Math.max(0, travel.depth - 1) }
+          const subReach = new Map(directExec.map((p) => [p, reached(idx, p, subT, origin)]))
+          execTips = directExec.filter((p) => !directExec.some((q) => q !== p && (subReach.get(q)?.has(p) ?? false)))
+        }
+        let uncited = 0
+        if (typeof s.root === "string" && s.root !== "") {
+          const rSels = lv.selsByRoot.get(s.root) ?? []
+          let prevJudgedSeq = -Infinity
+          for (const x of rSels) {
+            if (x.seq < s.seq && (idx.made.get(x.id) ?? []).some((m) => m.shape !== OUTCOME && !isDeadline(m) && gradable(m)) && x.seq > prevJudgedSeq) prevJudgedSeq = x.seq
+          }
+          for (const x of rSels) {
+            if (x.seq <= prevJudgedSeq || x.seq >= s.seq) continue
+            if (String(x.arm) !== TREATED || idx.failed.has(x.id)) continue
+            const xc = String(x.cell ?? "")
+            if (xc === "" || isIdleCell(xc) || dist.has(x.id)) continue
+            if ((idx.made.get(x.id) ?? []).some((m) => isDeadline(m) || isGraderRow(m))) continue
+            uncited++
+          }
+        }
+        const excess = Math.max(0, uncited - 1) + Math.max(0, execTips.length - 1)
+        if (excess === 0) {
+          weights = creditWeights(idx, s.id, travel, origin, undefined, { coinedTargets, consumedIds: consForGrades, dist })
+        } else {
+          const epScale = 1 / (1 + 0.25 * excess)
+          if (execTips.length <= 1) {
+            const base = creditWeights(idx, s.id, travel, origin, undefined, { coinedTargets, consumedIds: consForGrades, dist })
+            weights = new Map([...base].map(([c, v]) => [c, v * epScale]))
+          } else {
+            const put = (m: Map<string, number>, sc: number) => { for (const [c, v] of m) weights.set(c, Math.max(weights.get(c) ?? 0, v * sc)) }
+            const subT = { ...travel, depth: Math.max(0, travel.depth - 1) }
+            const ex = { coinedTargets, consumedIds: consForGrades }
+            put(creditWeights(idx, s.id, undefined, origin, undefined, ex), epScale)
+            for (const np of directOther) put(creditWeights(idx, np, subT, origin, undefined, ex), travel.gamma * epScale)
+            const branchScale = (travel.gamma / execTips.length) * epScale
+            for (const p of execTips) put(creditWeights(idx, p, subT, origin, undefined, ex), branchScale)
+          }
+        }
+      }
+    }
     const g: Grade = { id: o.id, ok: refused === undefined, r, judged: String(j?.id), key: `${o.writer}|${j?.id}`, cells: new Set(weights.keys()), weights, by: String(o.role), deadline, ...(refused ? { refused } : {}) }
     if (o.role === PERSON) gradeMeta.set(g, { obs: observerKeyOf(o) })
     return g
@@ -498,7 +592,7 @@ const unconsumedSchemasOf = (all: Row[], asOf: number, atSeq: number): Grade[] =
   const t = travelAt(all, atSeq), w = t?.w_check ?? 0.5; if (!(w > 0)) return EMPTY_GRADES
   const lv = liveOf(all), coinedTargets = coinedTargetsAt(lv, atSeq); if (coinedTargets.size === 0) return EMPTY_GRADES
   const index = indexAt(all, atSeq), { byId, sels, failed } = index, { consumedIds } = consumptionAt(all, lv, index, asOf, atSeq), lim = Math.min(asOf, atSeq), settledRoots = new Set<string>(), failedRoots = new Set<string>()
-  for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") { settledRoots.add(r); if (k.r === 0) failedRoots.add(r) }; for (const id of refsOfRow(j)) { settledRoots.add(id); if (k.r === 0) failedRoots.add(id) } }
+  for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) for (const id of rootsOfStandingJudged(byId.get(k.judged), sels)) { settledRoots.add(id); if (k.r === 0) failedRoots.add(id) }
   for (const k of gapObservations(all, asOf, atSeq)) if (k.by === DETECTOR && k.ok) { settledRoots.add(k.id); if (k.r === 0) failedRoots.add(k.id); const r = sels.get(k.judged)?.root; if (typeof r === "string") { settledRoots.add(r); if (k.r === 0) failedRoots.add(r) } }
   if (settledRoots.size === 0) return EMPTY_GRADES
   const earliestConsumerSeq = new Map<string, number>(), note = (sh: string, sq: number) => { if (sh !== "" && sq < (earliestConsumerSeq.get(sh) ?? Infinity)) earliestConsumerSeq.set(sh, sq) }
@@ -519,7 +613,7 @@ const childEndedHopsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const lv = liveOf(all), index = indexAt(all, atSeq), { byId, sels, failed } = index, lim = Math.min(asOf, atSeq), childHopsBySel = childTemplateHopsAt(lv, lim)
   if (childHopsBySel.size === 0) return EMPTY_GRADES
   const failedRoots = new Set<string>()
-  for (const k of standing(all, asOf, atSeq)) if (k.r === 0 && (k.by === PERSON || k.by === DETECTOR || k.deadline)) { const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root; if (typeof r === "string") failedRoots.add(r); for (const id of refsOfRow(j)) failedRoots.add(id) }
+  for (const k of standing(all, asOf, atSeq)) if (k.r === 0 && (k.by === PERSON || k.by === DETECTOR || k.deadline)) for (const id of rootsOfStandingJudged(byId.get(k.judged), sels)) failedRoots.add(id)
   for (const k of gapObservations(all, asOf, atSeq)) if (k.by === DETECTOR && k.ok && k.r === 0) { const s = sels.get(k.judged); if (typeof s?.root === "string") failedRoots.add(s.root); failedRoots.add(k.id) }
   const failedCallIds = new Set(upTo(lv.walkFailures, lim, lv.maxSeq).map((f) => String(f.call_id ?? "")).filter(Boolean)), out: Grade[] = []
   for (const [sid, hops] of childHopsBySel) {
@@ -530,7 +624,7 @@ const childEndedHopsOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
 }
 const testVerdictOf = (rule: Row | undefined) => ({ reasons: new Set(Array.isArray(rule?.test_reasons) ? rule.test_reasons.filter((x): x is string => typeof x === "string") : DEFAULT_TEST_REASONS), categories: new Set(Array.isArray(rule?.test_categories) ? rule.test_categories.filter((x): x is string => typeof x === "string") : DEFAULT_TEST_CATEGORIES) })
 const contextUseGradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
-  const lv = liveOf(all), idx = indexAt(all, atSeq), { byId, sels } = idx, rootGrade = new Map<string, number>(), lapsedRoots = new Set<string>(), rootsFor = (id: string) => { const j = byId.get(id), r = sels.get(String(j?.selection_ref))?.root; return [...new Set([...refsOfRow(j), ...(typeof r === "string" ? [r] : [])])] }
+  const lv = liveOf(all), idx = indexAt(all, atSeq), { byId, sels } = idx, rootGrade = new Map<string, number>(), lapsedRoots = new Set<string>(), rootsFor = (id: string) => rootsOfStandingJudged(byId.get(id), sels)
   for (const k of standing(all, asOf, atSeq)) if ((k.deadline && k.r === 0) || ((k.by === PERSON || k.by === DETECTOR) && k.r === 0)) for (const id of rootsFor(k.judged)) { if (k.deadline) lapsedRoots.add(id); rootGrade.set(id, 0) }
   for (const k of standing(all, asOf, atSeq)) if ((k.by === PERSON || k.by === DETECTOR) && k.r === 1) for (const id of rootsFor(k.judged)) if (!lapsedRoots.has(id) && rootGrade.get(id) !== 0) rootGrade.set(id, 1)
   const gapRule = upTo(lv.byShape.get(CREDITS), atSeq, lv.maxSeq).filter((r) => r.role === OWNER && String(r.target) === GAP).sort((a, b) => a.seq - b.seq).at(-1), { reasons: testReasons, categories: testCategories } = testVerdictOf(gapRule), gapCall = typeof gapRule?.by_call === "string" && gapRule.by_call !== "" ? gapRule.by_call : undefined
@@ -609,9 +703,7 @@ const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
   const gradedRoots = new Set<string>(), gradedTrees = new Set<string>(), rejectedRoots = new Set<string>()
   for (const k of st) {
     if (!k.ok || (k.by !== PERSON && k.by !== DETECTOR)) continue
-    const j = byId.get(k.judged), r = sels.get(String(j?.selection_ref))?.root
-    if (typeof r === "string") { gradedRoots.add(r); if (k.r === 0) rejectedRoots.add(r) }
-    for (const id of refsOfRow(j)) { gradedRoots.add(id); if (k.r === 0) rejectedRoots.add(id) }
+    for (const id of rootsOfStandingJudged(byId.get(k.judged), sels)) { gradedRoots.add(id); if (k.r === 0) rejectedRoots.add(id) }
   }
   for (const k of lg) {
     if (!k.ok) continue
