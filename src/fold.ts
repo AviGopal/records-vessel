@@ -261,6 +261,8 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const oSchema = outcomeSchemaOf(all, atSeq), entries: unknown[] | undefined = oSchema ? [oSchema.context ?? []].flat() : undefined
   const matches = (r: Row, e: unknown): boolean => typeof e === "string" ? r.shape === e : typeof e === "object" && e !== null && r.shape === String((e as { shape?: unknown }).shape) && Object.entries((e as { where?: Record<string, unknown> }).where ?? {}).every(([k, v]) => Array.isArray(v) ? v.includes(r[k]) : r[k] === v)
   const gradable = (r: Row) => entries === undefined || entries.some((e) => matches(r, e)), travel = travelAt(all, atSeq), given = (r: Row) => (entries ?? []).some((e) => typeof e === "object" && e !== null && "where" in e && matches(r, e))
+  const ansEntries = oSchema !== undefined && oSchema.context !== undefined ? [oSchema.context].flat() : undefined
+  const isAnswerRow = (d: Row): boolean => d.role === DESCRIBED && d.shape !== OUTCOME && !isDeadline(d) && (ansEntries !== undefined ? ansEntries.some((e) => matches(d, e)) : d.shape === "answer")
   const { persons, waitingAt } = personWait(all, byId, atSeq), maxPersonByRef = new Map<string, number>()
   for (const p of persons) if (typeof p.r === "number" && Number.isFinite(p.r)) for (const id of refsOfRow(p)) { if (p.seq > (maxPersonByRef.get(id) ?? -Infinity)) maxPersonByRef.set(id, p.seq); for (const id2 of refsOfRow(byId.get(id))) if (p.seq > (maxPersonByRef.get(id2) ?? -Infinity)) maxPersonByRef.set(id2, p.seq) }
   const overtaken = (req: string, at: number) => (maxPersonByRef.get(req) ?? -Infinity) > at
@@ -277,7 +279,7 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
       const detAsks = askIds.map((id) => byId.get(id)).filter((ref): ref is Row => ref !== undefined && ref.role === DETECTOR && isAsk(ref, declared))
       if (detAsks.length === 1) {
         const askRow = detAsks[0]!
-        const isPriorAns = (d: Row): boolean => d.seq < o.seq && d.role === DESCRIBED && d.shape !== OUTCOME && !isDeadline(d) && gradable(d)
+        const isPriorAns = (d: Row): boolean => d.seq < o.seq && isAnswerRow(d)
         const hadAns = (lv.byInputRef.get(askRow.id) ?? []).some(isPriorAns) || (lv.selsByRoot.get(askRow.id) ?? []).some((x) => x.seq < o.seq && (idx.made.get(x.id) ?? []).some(isPriorAns))
         if (!hadAns) {
           const rootSels = (lv.selsByRoot.get(askRow.id) ?? []).filter((x) => x.seq < o.seq && String(x.arm) === TREATED && !idx.failed.has(x.id) && typeof x.cell === "string" && x.cell !== "" && !isIdleCell(x.cell)).sort((a, b) => a.seq - b.seq)
@@ -334,7 +336,7 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
           const rSels = lv.selsByRoot.get(s.root) ?? []
           let prevJudgedSeq = -Infinity
           for (const x of rSels) {
-            if (x.seq < s.seq && (idx.made.get(x.id) ?? []).some((m) => m.shape !== OUTCOME && !isDeadline(m) && gradable(m)) && x.seq > prevJudgedSeq) prevJudgedSeq = x.seq
+            if (x.seq < s.seq && (idx.made.get(x.id) ?? []).some(isAnswerRow) && x.seq > prevJudgedSeq) prevJudgedSeq = x.seq
           }
           for (const x of rSels) {
             if (x.seq <= prevJudgedSeq || x.seq >= s.seq) continue

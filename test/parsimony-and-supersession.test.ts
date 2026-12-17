@@ -280,4 +280,51 @@ describe("unanswered detector supersessions and r=1 episode parsimony", () => {
     expect(v1.checked).toBe(checkedSels.length)
     expect(v1.mismatches).toEqual([])
   })
+
+  test("[MUST-FAIL] retired outcome schema (outcomeSchemaOf === undefined) does not treat request/interpolate rows as prior answers or advance prevJudgedSeq", () => {
+    const { rows, add, head } = mkRows()
+    add("arm", "owner", { vessel_id: "walk-vessel", arm: "treated", as_of_seq: 1_000_000 })
+    add("credits", "owner", { target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.7, depth: 12, w_check: 0.5, prior_count: 4 })
+    add("shape_schema", "owner", { target: "request", inputs: [{ shape: "world_changed", ask: true }], schema: { type: "object" } })
+    add("shape_schema", "owner", { target: "outcome", variant: "", retired: true, inputs: ["world_changed"], schema: { type: "object" } })
+    expect(F.outcomeSchemaOf(rows)).toBeUndefined()
+
+    // Case A1: worked detector ask with interpolate + request + janitor_noop (no answer) -> superseded_novelty_ask MUST be ok: true
+    const askA = add("world_changed", "detector", { what: "retired-schema-timeout" })
+    const sInt = add("selection", "walk", { arm: "treated", root: askA.id, a: "produce/interpolate/world_changed/ch1", cell: "produce/interpolate/world_changed/ch1|w", pool_refs: [askA.id] })
+    add("coined_proj", "described", { selection_ref: sInt.id, root: askA.id, input_refs: [askA.id], k: "v" })
+    const sReq = add("selection", "walk", { arm: "treated", root: askA.id, a: "produce/request/ch1", cell: "produce/request/ch1|w", pool_refs: [askA.id] })
+    const req = add("request", "described", { selection_ref: sReq.id, root: askA.id, input_refs: [askA.id], pointer: { type: "janitor_noop" } })
+    add("selection", "walk", { arm: "treated", root: askA.id, a: "call/janitor_noop", cell: "call/janitor_noop|w", from: req.id, pool_refs: [askA.id] })
+    const supA = add("outcome", "detector", { r: 0, root: askA.id, why: "superseded_novelty_ask", input_refs: [askA.id] })
+
+    // Case A2: if a genuine shape: "answer" row existed < o.seq, an answer-less outcome citing only ask.id is still refused as "judged"
+    const askA2 = add("world_changed", "detector", { what: "has-real-answer" })
+    const sAnsA2 = add("selection", "walk", { arm: "treated", root: askA2.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|a2", pool_refs: [askA2.id] })
+    add("answer", "described", { selection_ref: sAnsA2.id, root: askA2.id, input_refs: [askA2.id], text: "already answered" })
+    const supA2 = add("outcome", "detector", { r: 0, root: askA2.id, why: "superseded_novelty_ask", input_refs: [askA2.id] })
+
+    // Case B: r=1 ask with 1 cited fast_tool + 4x produce/request (shape: "request") + 4x call/waste_noop (uncited) before answer
+    // prevJudgedSeq must NOT advance on shape: "request", so uncited = 8 -> excess = 7 -> epScale = 1/(1+1.75) = 4/11 < 0.4
+    const askB = add("world_changed", "detector", { what: "retired-schema-bloat" })
+    const sFast = add("selection", "walk", { arm: "treated", root: askB.id, a: "call/fast_tool", cell: "call/fast_tool|w", pool_refs: [askB.id] })
+    const oFast = add("fastOut", "walk", { selection_ref: sFast.id, root: askB.id, input_refs: [askB.id] })
+    for (let i = 0; i < 4; i++) {
+      const sr = add("selection", "walk", { arm: "treated", root: askB.id, a: "produce/request/chB", cell: "produce/request/chB|w", pool_refs: [askB.id] })
+      const rr = add("request", "described", { selection_ref: sr.id, root: askB.id, input_refs: [askB.id], pointer: { type: "waste_noop" } })
+      add("selection", "walk", { arm: "treated", root: askB.id, a: "call/waste_noop", cell: "call/waste_noop|w", from: rr.id, pool_refs: [askB.id] })
+    }
+    const sAnsB = add("selection", "walk", { arm: "treated", root: askB.id, a: "produce/answer/chB", cell: "produce/answer/chB|w", pool_refs: [askB.id] })
+    const ansB = add("answer", "described", { selection_ref: sAnsB.id, root: askB.id, input_refs: [askB.id, oFast.id], uses: [oFast.id], text: "done" })
+    add("outcome", "detector", { r: 1, root: askB.id, input_refs: [askB.id, ansB.id], evidence_refs: [ansB.id] })
+
+    const h = head()
+    const gs = F.grades(rows, h, h)
+    expect(gs.find((g) => g.id === supA.id)).toMatchObject({ ok: true, r: 0, by: "detector", deadline: false })
+    expect(gs.find((g) => g.id === supA2.id)).toMatchObject({ ok: false, refused: "judged" })
+
+    const [pJanA, pAnsB] = F.foldFrom(rows, ["call/janitor_noop|w", "produce/answer/chB|w"], h, h)
+    expect(pJanA!.beta).toBeGreaterThan(1)
+    expect(pAnsB!.alpha - 1).toBeLessThan(0.4)
+  })
 })
