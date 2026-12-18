@@ -208,7 +208,7 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
         if (seenAnc.has(id)) continue
         seenAnc.add(id)
         const row = lv.byId.get(id)
-        if (row === undefined) continue
+        if (row === undefined || (isGapRoot(row) && (root.role === DETECTOR || hop > 0))) continue
         keep[i]!.add(row.id)
         if (isAsk(row, declared) || isGapRoot(row)) {
           for (const ps of lv.selsByRoot.get(row.id) ?? []) {
@@ -235,7 +235,8 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
     if (p.role !== PERSON && p.role !== DETECTOR) continue
     if (p.shape === "exposure" || p.shape === "horizonObservation") continue
     for (const i of idxs) {
-      if (p.role === DETECTOR && p.id !== roots[i]!.id && p.shape === "world_changed" && isAsk(p, declared)) continue
+      const rRoot = roots[i]!
+      if (p.role === DETECTOR && p.id !== rRoot.id && ((p.shape === "world_changed" && isAsk(p, declared)) || (isGapRoot(p) && (!isGapRoot(rRoot) || JSON.stringify(p.gap_id) !== JSON.stringify(rRoot.gap_id))))) continue
       keep[i]!.add(p.id)
     }
   }

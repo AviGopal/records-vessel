@@ -98,4 +98,46 @@ describe("records-vessel isCleanEarnedTemplate array index placeholders", () => 
     expect(p?.alpha).toBe(1)
     expect(p?.beta).toBe(1)
   })
+
+  test("[MUST-FAIL] episode rootRows excludes foreign detector gap rows from ancestor walk and byInputRef while keeping direct person gap citations", async () => {
+    const { write, episodes } = await import("../src/store")
+    write({ shape: "shape_schema", target: "request", inputs: [{ shape: "world_changed", ask: true }], schema: { type: "object" }, input_refs: [] }, "owner", "owner")
+    const oldGradGap = write({ shape: "gap", gap_id: "graduation:old", status: "closed", input_refs: [] }, "records-vessel", "detector").body as any
+    const pSeed = write({ shape: "world_changed", what: "watch feeds", input_refs: [] }, "u1", "person").body as any
+    const selWatch = write({ shape: "selection", a: "produce/request/ch1", root: pSeed.id, pool_refs: [pSeed.id], input_refs: [pSeed.id] }, "walk-vessel", "walk").body as any
+    const reqWatch = write({ shape: "request", root: pSeed.id, selection_ref: selWatch.id, pointer: { type: "target_watch" }, input_refs: [pSeed.id, oldGradGap.id] }, "described-shape-vessel", "described").body as any
+    const detTick = write({ shape: "world_changed", bound_shape: "hz_lobsters", what: "tick", input_refs: [pSeed.id, reqWatch.id] }, "horizon-vessel", "detector").body as any
+    const driftGap = write({ shape: "gap", gap_id: "posterior-drift:req", status: "open", input_refs: [pSeed.id] }, "posterior-drift-detector", "detector").body as any
+    const otherGap = write({ shape: "gap", gap_id: "walk-failure:other", status: "open", input_refs: [driftGap.id] }, "walk-failure-detector", "detector").body as any
+    const pDirectGap = write({ shape: "world_changed", what: "why did driftGap open?", input_refs: [driftGap.id] }, "u1", "person").body as any
+
+    const eps = episodes("walk-vessel", true)
+    const detEp = eps.roots.find((e) => e.root.id === detTick.id)
+    expect(detEp).toBeDefined()
+    const detIds = detEp!.rows.map((r) => r.id)
+    expect(detIds).toContain(pSeed.id)
+    expect(detIds).toContain(reqWatch.id)
+    expect(detIds).not.toContain(oldGradGap.id)
+    expect(detIds).not.toContain(driftGap.id)
+    expect(detIds).not.toContain(otherGap.id)
+    expect(detEp!.rows.filter((r) => r.shape === "gap")).toHaveLength(0)
+
+    const pSeedEp = eps.roots.find((e) => e.root.id === pSeed.id)
+    expect(pSeedEp).toBeDefined()
+    const pSeedIds = pSeedEp!.rows.map((r) => r.id)
+    expect(pSeedIds).not.toContain(oldGradGap.id)
+    expect(pSeedIds).not.toContain(driftGap.id)
+
+    const pDirectEp = eps.roots.find((e) => e.root.id === pDirectGap.id)
+    expect(pDirectEp).toBeDefined()
+    const pDirectIds = pDirectEp!.rows.map((r) => r.id)
+    expect(pDirectIds).toContain(driftGap.id)
+    expect(pDirectIds).not.toContain(otherGap.id)
+
+    const driftEp = eps.roots.find((e) => e.root.id === driftGap.id)
+    expect(driftEp).toBeDefined()
+    const driftIds = driftEp!.rows.map((r) => r.id)
+    expect(driftIds).toContain(driftGap.id)
+    expect(driftIds).not.toContain(otherGap.id)
+  })
 })
