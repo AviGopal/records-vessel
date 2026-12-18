@@ -327,4 +327,80 @@ describe("unanswered detector supersessions and r=1 episode parsimony", () => {
     expect(pJanA!.beta).toBeGreaterThan(1)
     expect(pAnsB!.alpha - 1).toBeLessThan(0.4)
   })
+
+  test("[MUST-FAIL] superseded_novelty_ask does not multiply backward onto step-1 or trigger BOCPD alpha erasure, while genuine r=0 answers trigger BOCPD and computeUnlockIgIndex scales sparsely", () => {
+    const { rows, add, head } = mkRows()
+    seedBase(add, { surprise_threshold: 1.5, surprise_decay: 0.5 })
+
+    // 10 settled r=1 wins on step1_fanout -> answer (alpha = 1 + 10 * 0.7 = 8.0)
+    for (let i = 0; i < 10; i++) {
+      const w = add("world_changed", "detector", { bound_shape: "hz_lobsters", tick: i })
+      const s1 = add("selection", "walk", { arm: "treated", root: w.id, a: "call/step1_fanout", cell: "call/step1_fanout|world_changed,bound:hz_lobsters,asker:detector", pool_refs: [w.id] })
+      const o1 = add("fanoutOut", "walk", { selection_ref: s1.id, root: w.id, call_id: `f1-${i}`, input_refs: [w.id] })
+      const sa = add("selection", "walk", { arm: "treated", root: w.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,bound:hz_lobsters,asker:detector", pool_refs: [w.id] })
+      const ans = add("answer", "described", { selection_ref: sa.id, root: w.id, input_refs: [w.id, o1.id], uses: [o1.id], text: "ok" })
+      add("outcome", "detector", { r: 1, root: w.id, why: "verified_external_evidence", input_refs: [w.id, ans.id], evidence_refs: [ans.id] })
+    }
+
+    // 8 interrupted superseded_novelty_ask episodes: step1 -> step2 -> janitor_spin (m = 3, chained)
+    for (let i = 0; i < 8; i++) {
+      const w = add("world_changed", "detector", { bound_shape: "hz_lobsters", tick: 100 + i })
+      const s1 = add("selection", "walk", { arm: "treated", root: w.id, a: "call/step1_fanout", cell: "call/step1_fanout|world_changed,bound:hz_lobsters,asker:detector", pool_refs: [w.id] })
+      const o1 = add("fanoutOut", "walk", { selection_ref: s1.id, root: w.id, call_id: `fi1-${i}`, input_refs: [w.id] })
+      const s2 = add("selection", "walk", { arm: "treated", root: w.id, a: "run/step2_macro", cell: "run/step2_macro|world_changed,bound:hz_lobsters,asker:detector", pool_refs: [w.id], input_refs: [w.id, o1.id] })
+      const o2 = add("macroOut", "walk", { selection_ref: s2.id, root: w.id, call_id: `fi2-${i}`, input_refs: [w.id, o1.id] })
+      const s3 = add("selection", "walk", { arm: "treated", root: w.id, a: "call/janitor_spin", cell: "call/janitor_spin|world_changed,bound:hz_lobsters,asker:detector", pool_refs: [w.id], input_refs: [w.id, o2.id] })
+      add("spinOut", "walk", { selection_ref: s3.id, root: w.id, call_id: `fi3-${i}`, input_refs: [w.id, o2.id] })
+      add("outcome", "detector", { r: 0, root: w.id, why: "superseded_novelty_ask", input_refs: [w.id] })
+    }
+
+    const h1 = head()
+    const [pStep1] = F.foldFrom(rows, ["call/step1_fanout|world_changed,bound:hz_lobsters,asker:detector"], h1, h1)
+    expect(pStep1!.alpha).toBeCloseTo(8.0, 6)
+    expect(pStep1!.beta).toBeCloseTo(1 + 8 / 6, 6)
+    expect(pStep1!.alpha / (pStep1!.alpha + pStep1!.beta)).toBeGreaterThan(0.65)
+
+    // Genuine settled r=0 answers MUST still trigger BOCPD surprise decay
+    const b = mkRows()
+    seedBase(b.add, { surprise_threshold: 1.5, surprise_decay: 0.5 })
+    for (let i = 0; i < 6; i++) {
+      const w = b.add("world_changed", "detector", { bound_shape: "hz_dev", tick: i })
+      const s1 = b.add("selection", "walk", { arm: "treated", root: w.id, a: "call/broken_tool", cell: "call/broken_tool|world_changed,bound:hz_dev,asker:detector", pool_refs: [w.id] })
+      const o1 = b.add("devOut", "walk", { selection_ref: s1.id, root: w.id, call_id: `db-${i}`, input_refs: [w.id] })
+      const sa = b.add("selection", "walk", { arm: "treated", root: w.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,bound:hz_dev,asker:detector", pool_refs: [w.id] })
+      const ans = b.add("answer", "described", { selection_ref: sa.id, root: w.id, input_refs: [w.id, o1.id], uses: [o1.id], text: "ok" })
+      b.add("outcome", "detector", { r: 1, root: w.id, why: "verified_external_evidence", input_refs: [w.id, ans.id], evidence_refs: [ans.id] })
+    }
+    for (let i = 0; i < 8; i++) {
+      const w = b.add("world_changed", "detector", { bound_shape: "hz_dev", tick: 50 + i })
+      const s1 = b.add("selection", "walk", { arm: "treated", root: w.id, a: "call/broken_tool", cell: "call/broken_tool|world_changed,bound:hz_dev,asker:detector", pool_refs: [w.id] })
+      const o1 = b.add("devOut", "walk", { selection_ref: s1.id, root: w.id, call_id: `dbf-${i}`, input_refs: [w.id] })
+      const sa = b.add("selection", "walk", { arm: "treated", root: w.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,bound:hz_dev,asker:detector", pool_refs: [w.id] })
+      const ans = b.add("answer", "described", { selection_ref: sa.id, root: w.id, input_refs: [w.id, o1.id], uses: [o1.id], text: "stale" })
+      b.add("outcome", "detector", { r: 0, root: w.id, why: "no_novel_external_evidence", input_refs: [w.id, ans.id], evidence_refs: [ans.id] })
+    }
+    const hb = b.head()
+    const [pBroken] = F.foldFrom(b.rows, ["call/broken_tool|world_changed,bound:hz_dev,asker:detector"], hb, hb)
+    expect(pBroken!.alpha).toBeLessThan(5.0)
+    expect(pBroken!.alpha / (pBroken!.alpha + pBroken!.beta)).toBeLessThan(0.45)
+
+    // Sparse computeUnlockIgIndex over 1,500 distinct non-terminal run/* moves completes well under 200ms
+    const sp = mkRows()
+    seedBase(sp.add)
+    const wTerm = sp.add("world_changed", "detector", { tick: 0 })
+    const sTerm = sp.add("selection", "walk", { arm: "treated", root: wTerm.id, a: "call/term_op", cell: "call/term_op|w", pool_refs: [wTerm.id] })
+    sp.add("outcome", "detector", { r: 1, root: wTerm.id, input_refs: [wTerm.id, sTerm.id] })
+    const oTerm = sp.add("termOut", "walk", { selection_ref: sTerm.id, root: wTerm.id, input_refs: [wTerm.id] })
+    sp.add("verdict", "person", { r: 1, input_refs: [oTerm.id] })
+    for (let i = 0; i < 1500; i++) {
+      const w = sp.add("world_changed", "detector", { tick: i + 1 })
+      sp.add("selection", "walk", { arm: "treated", root: w.id, a: `run/tpl_${i}`, cell: `run/tpl_${i}|w`, pool_refs: [w.id] })
+    }
+    const hsp = sp.head()
+    const t0 = performance.now()
+    const [pSp] = F.foldFrom(sp.rows, ["run/tpl_0|w"], hsp, hsp, { psi: true })
+    const elapsed = performance.now() - t0
+    expect(pSp).toBeDefined()
+    expect(elapsed).toBeLessThan(200)
+  })
 })

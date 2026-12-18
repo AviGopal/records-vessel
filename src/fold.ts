@@ -5,7 +5,7 @@ import type { Row } from "./store"
 export type Post = { cell: string; alpha: number; beta: number }
 export type PsiMap = Record<string, number>
 export const LAPSE = "lapse"
-export type Grade = { id: string; ok: boolean; r: number; judged: string; key: string; cells: Set<string>; weights: Map<string, number>; by: string; deadline: boolean; refused?: string; leafOnly?: boolean; episodeGapKey?: string; originId?: string }
+export type Grade = { id: string; ok: boolean; r: number; judged: string; key: string; cells: Set<string>; weights: Map<string, number>; by: string; deadline: boolean; interrupted?: boolean; refused?: string; leafOnly?: boolean; episodeGapKey?: string; originId?: string }
 export type Travel = { w_person: number; w_lapse: number; w_close: number; gamma: number; depth: number; w_check?: number; w_use_win?: number; promise_window?: number; prior_count?: number; surprise_threshold?: number; surprise_decay?: number; durability_window_s?: number }
 export type Index = { byId: Map<string, Row>; sels: Map<string, Row>; made: Map<string, Row[]>; inputs: Map<string, Set<string>>; failed: Set<string>; childTemplates: Map<string, string[]> }
 export type InfraWindow = { from: number; to: number; statuses: Set<number> }
@@ -285,15 +285,17 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
           const rootSels = (lv.selsByRoot.get(askRow.id) ?? []).filter((x) => x.seq < o.seq && String(x.arm) === TREATED && !idx.failed.has(x.id) && typeof x.cell === "string" && x.cell !== "" && !isIdleCell(x.cell)).sort((a, b) => a.seq - b.seq)
           const lastSel = rootSels[rootSels.length - 1]
           const refused = lastSel === undefined ? "untreated" : overtaken(askRow.id, o.seq) ? "person_later" : waitingAt(askRow.id, o.seq) ? "person_wait" : undefined
+          const isSupersededInterruption = o.why === "superseded_novelty_ask"
           const weights = new Map<string, number>()
           if (refused === undefined && lastSel !== undefined) {
-            const m = rootSels.length
+            const m = rootSels.length, denom = isSupersededInterruption ? Math.max(m, 6) : m
+            const subTravel = isSupersededInterruption ? undefined : travel
             for (const rs of rootSels) {
-              const sw = creditWeights(idx, rs.id, travel, { by: DETECTOR, r: 0 }, undefined, { coinedTargets, consumedIds: consForGrades })
-              for (const [c, gVal] of sw) weights.set(c, Math.min(1, (weights.get(c) ?? 0) + gVal / m))
+              const sw = creditWeights(idx, rs.id, subTravel, { by: DETECTOR, r: 0 }, undefined, { coinedTargets, consumedIds: consForGrades })
+              for (const [c, gVal] of sw) weights.set(c, Math.min(1, (weights.get(c) ?? 0) + gVal / denom))
             }
           }
-          return { id: o.id, ok: refused === undefined, r: 0, judged: lastSel?.id ?? askRow.id, key: `${o.writer}|${askRow.id}`, cells: new Set(weights.keys()), weights, by: DETECTOR, deadline: false, ...(refused ? { refused } : {}) }
+          return { id: o.id, ok: refused === undefined, r: 0, judged: lastSel?.id ?? askRow.id, key: `${o.writer}|${askRow.id}`, cells: new Set(weights.keys()), weights, by: DETECTOR, deadline: false, ...(isSupersededInterruption ? { interrupted: true } : {}), ...(refused ? { refused } : {}) }
         }
       }
     }
@@ -1048,8 +1050,25 @@ const betaIgFold = (a: number, b: number): number => {
   const p = a / (a + b)
   return Math.max(1e-12, h2Fold(p) - (digammaFold(a + b + 1) - (a * digammaFold(a + 1) + b * digammaFold(b + 1)) / (a + b)))
 }
+const scalarLeavesCache = new WeakMap<object, Array<[string, string]>>()
 const scalarLeavesFold = (obj: unknown, prefix = "", depth = 0, out: Array<[string, string]> = []): Array<[string, string]> => {
   if (depth > 5 || obj === null || obj === undefined) return out
+  if (depth === 0 && prefix === "" && out.length === 0 && typeof obj === "object") {
+    const hit = scalarLeavesCache.get(obj)
+    if (hit !== undefined) return hit
+    const fresh: Array<[string, string]> = []
+    if (Array.isArray(obj)) {
+      const lim = Math.min(obj.length, 8)
+      for (let i = 0; i < lim; i++) scalarLeavesFold(obj[i], String(i), 1, fresh)
+    } else {
+      for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+        if (META_KEYS.has(k)) continue
+        scalarLeavesFold(v, k, 1, fresh)
+      }
+    }
+    scalarLeavesCache.set(obj, fresh)
+    return fresh
+  }
   if (Array.isArray(obj)) {
     const lim = Math.min(obj.length, 8)
     for (let i = 0; i < lim; i++) scalarLeavesFold(obj[i], prefix ? `${prefix}.${i}` : String(i), depth + 1, out)
@@ -1195,50 +1214,44 @@ const computeUnlockIgIndex = memo(function computeUnlockIgIndexOf(all: Row[], as
     }
     return ig
   }
-  const pairCache = new Map<string, number>()
-  const prefixes: Array<string | null> = [null, ...nonTermList]
-  for (const b of prefixes) {
-    for (const a of nonTermList) {
-      if (b === a) continue
-      const pk = `${b ?? "__NONE__"}\0${a}`, np = pairPulls.get(pk) ?? 0
-      const km = pairUnlocks.get(pk)
-      if (!km || np <= 0) continue
-      const pk0 = `__NONE__\0${a}`, np0 = pairPulls.get(pk0) ?? 0, km0 = pairUnlocks.get(pk0)
-      let best = 0
-      for (const [sp, vcounts] of km) {
-        let totBa = 0; for (const c of vcounts.values()) totBa += c
-        if (totBa === 0) continue
-        let pK = totBa / (np + 1)
-        if (b !== null && np0 > 0) {
-          let tot0a = 0; const vc0 = km0?.get(sp); if (vc0) for (const c of vc0.values()) tot0a += c
-          pK = Math.max(0, pK - tot0a / (np0 + 1))
-        }
-        if (pK <= 0) continue
-        let expK = 0
-        for (const [vu, cnt] of vcounts) {
-          let meanE = 0; for (const e of termList) meanE += obsCellIg(e, sp, vu)
-          expK += (cnt / totBa) * (meanE / termList.length)
-        }
-        const val = pK * expK
-        if (val > best) best = val
+  const pairCache = new Map<string, number>(), meanECache = new Map<string, number>()
+  const meanEOf = (sp: string, vu: string): number => {
+    const mk = `${sp}\0${vu}`, hit = meanECache.get(mk)
+    if (hit !== undefined) return hit
+    let sumE = 0; for (const e of termList) sumE += obsCellIg(e, sp, vu)
+    const v = sumE / termList.length; meanECache.set(mk, v); return v
+  }
+  for (const [pk, km] of pairUnlocks) {
+    const sep = pk.indexOf("\0"); if (sep < 0) continue
+    const rawB = pk.slice(0, sep), b = rawB === "__NONE__" ? null : rawB, a = pk.slice(sep + 1)
+    if (b === a || !nonTermMoves.has(a) || (b !== null && !nonTermMoves.has(b))) continue
+    const np = pairPulls.get(pk) ?? 0
+    if (np <= 0) continue
+    const pk0 = `__NONE__\0${a}`, np0 = pairPulls.get(pk0) ?? 0, km0 = pairUnlocks.get(pk0)
+    let best = 0
+    for (const [sp, vcounts] of km) {
+      let totBa = 0; for (const c of vcounts.values()) totBa += c
+      if (totBa === 0) continue
+      let pK = totBa / (np + 1)
+      if (b !== null && np0 > 0) {
+        let tot0a = 0; const vc0 = km0?.get(sp); if (vc0) for (const c of vc0.values()) tot0a += c
+        pK = Math.max(0, pK - tot0a / (np0 + 1))
       }
-      if (best > 0) pairCache.set(pk, best)
+      if (pK <= 0) continue
+      let expK = 0
+      for (const [vu, cnt] of vcounts) expK += (cnt / totBa) * meanEOf(sp, vu)
+      const val = pK * expK
+      if (val > best) best = val
     }
+    if (best > 0) pairCache.set(pk, best)
   }
   const moveIg = new Map<string, number>()
-  for (const a of nonTermList) {
-    let best = 0
-    for (const b of prefixes) {
-      if (b === a) continue
-      const v = pairCache.get(`${b ?? "__NONE__"}\0${a}`) ?? 0
-      if (v > best) best = v
-    }
-    for (const nxt of nonTermList) {
-      if (nxt === a) continue
-      const v = pairCache.get(`${a}\0${nxt}`) ?? 0
-      if (v > best) best = v
-    }
-    if (best > 0) moveIg.set(a, best)
+  const bumpIg = (m: string, v: number) => { if (v > (moveIg.get(m) ?? 0)) moveIg.set(m, v) }
+  for (const [pk, v] of pairCache) {
+    const sep = pk.indexOf("\0"); if (sep < 0) continue
+    const rawB = pk.slice(0, sep), a = pk.slice(sep + 1)
+    bumpIg(a, v)
+    if (rawB !== "__NONE__") bumpIg(rawB, v)
   }
   return (cell: string): number | undefined => moveIg.get(baseMove(move(cell)))
 }, (r) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || r.shape === ACTIVITY_TEMPLATE || (r.shape === HOP && r.phase === "ended") || (r.shape === FAILURE && r.role === WALK))
@@ -1310,7 +1323,7 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
       let alpha = base.alpha, beta = base.beta
       if (t?.surprise_threshold !== undefined) {
         const s0 = t.surprise_threshold, eta = t.surprise_decay ?? 0.5
-        for (const k of mine) { const wk = weightOf(k, "cell"); if (wk <= 0) continue; const pHat = alpha / (alpha + beta), s = -(k.r * Math.log(Math.max(pHat, 1e-9)) + (1 - k.r) * Math.log(Math.max(1 - pHat, 1e-9))); if (s > s0) { const rho = Math.exp(-eta * Math.min(1, wk) * (s - s0)); alpha = 1 + rho * Math.max(0, alpha - 1); beta = 1 + rho * Math.max(0, beta - 1) }; alpha += k.r * wk; beta += (1 - k.r) * wk }
+        for (const k of mine) { const wk = weightOf(k, "cell"); if (wk <= 0) continue; const pHat = alpha / (alpha + beta), s = -(k.r * Math.log(Math.max(pHat, 1e-9)) + (1 - k.r) * Math.log(Math.max(1 - pHat, 1e-9))); if (!k.interrupted && s > s0) { const rho = Math.exp(-eta * Math.min(1, wk) * (s - s0)); alpha = 1 + rho * Math.max(0, alpha - 1); beta = 1 + rho * Math.max(0, beta - 1) }; alpha += k.r * wk; beta += (1 - k.r) * wk }
       } else { const self = sum(mine, "cell"); alpha += self.wins; beta += self.losses }
       cached = { alpha, beta, from: mine.length > 0 ? "cell" : coarse }; ci.postMemo.set(c, cached)
     }
