@@ -17,7 +17,7 @@ type MsBucket = { sum: number; n: number }
 type MsState = { len: number; channelIds: Set<string>; dtBySel: Map<string, number>; byCell: Map<string, MsBucket>; byAsker: Map<string, Map<string, MsBucket>>; byMove: Map<string, MsBucket>; byChannel: Map<string, MsBucket> }
 type ConsState = { len: number; maxSeq: number; consumedIds: Set<string>; consumersById: Map<string, Row[]> }
 type HeadCache = { len: number; maxSeq: number; val: unknown; nextDueAt?: number }
-export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; byInputRef: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; rootGapEpKey: Map<string, string>; firstSelMsByGapEp: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; descOutcomes: Map<string, Row[]>; candDescribed: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; walkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; servedDetectors: Row[]; personWaits: Row[]; personVerdicts: Row[]; personCitedIds: Set<string>; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; coinedTargets: Set<string>; coinedDescribedIds: Set<string>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; msState?: MsState; consState?: ConsState; headCache: Map<string, HeadCache> }
+export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byConceptId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; byInputRef: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; rootGapEpKey: Map<string, string>; firstSelMsByGapEp: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; descOutcomes: Map<string, Row[]>; candDescribed: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; walkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; servedDetectors: Row[]; personWaits: Row[]; personVerdicts: Row[]; personCitedIds: Set<string>; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; coinedTargets: Set<string>; coinedDescribedIds: Set<string>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; msState?: MsState; consState?: ConsState; headCache: Map<string, HeadCache> }
 const GIVEN = new Set([PERSON, OWNER, OPERATOR]), GRADERS = new Set([DESCRIBED, PERSON, DETECTOR]), CROSSES = new Set([PERSON, DETECTOR]), BOOKKEEPING = new Set([SELECTION, HOP, FAILURE]), NOT_THE_REQUEST = new Set([401, 403, 408, 429]), CONSTITUTIONAL_DESCRIBED = new Set(["request", "answer", "land_verdict", SHAPE_SCHEMA, ACTIVITY_TEMPLATE, OUTCOME, "due"]), EMPTY_GRADES: Grade[] = []
 const META_KEYS = new Set(["shape", "id", "seq", "t", "writer", "role", "input_refs", "r", "user_id", "vessel_id", "reason", "note", "comment", "meta", "call_id", "selection_ref", "root", "pool_refs"])
 const DEFAULT_TEST_REASONS = ["named_tests_pass", "named_tests_absent", "suite_passes_again", "testgate_budget_recovered"], DEFAULT_TEST_CATEGORIES = ["failing_test", "typecheck_error"]
@@ -39,7 +39,7 @@ const ingestRow = (s: LiveIndex, r: Row): void => {
   if (s.len > 0 && r.seq < s.maxSeq) s.inSeqOrder = false
   if (r.seq > s.maxSeq) s.maxSeq = r.seq
   const ms = Date.parse(String(r.t)); s.rowMs.push(ms); s.msById.set(r.id, ms)
-  s.byId.set(r.id, r); pushTo(s.byShape, r.shape, r); pushTo(s.byRole, r.role, r); for (const id of new Set(refsOfRow(r))) pushTo(s.byInputRef, id, r)
+  s.byId.set(r.id, r); if (r.shape === "conceptStored" && typeof r.concept_id === "string" && r.concept_id !== "") s.byConceptId.set(r.concept_id, r); pushTo(s.byShape, r.shape, r); pushTo(s.byRole, r.role, r); for (const id of new Set(refsOfRow(r))) pushTo(s.byInputRef, id, r)
   if (r.role === DESCRIBED && !isGraderRow(r) && !isDeadline(r)) { s.candDescribed.push(r); if (s.coinedTargets.has(String(r.shape))) s.coinedDescribedIds.add(r.id) }
   if (r.shape === ACTIVITY_TEMPLATE && (r.role === DESCRIBED || r.role === WALK)) s.tplMs.push(ms)
   if (r.shape === GAP && r.role === DETECTOR && r.gap_id !== undefined) s.rootGapEpKey.set(r.id, `gap:${String(r.role)}:${String(r.gap_id)}`)
@@ -86,7 +86,7 @@ const ingestRow = (s: LiveIndex, r: Row): void => {
 }
 export const liveOf = (all: Row[]): LiveIndex => {
   let s = liveCache.get(all)
-  if (s === undefined || s.len > all.length || (s.len > 0 && (all[0]?.id !== s.firstId || all[s.len - 1]?.id !== s.lastId))) { s = { len: 0, firstId: "", lastId: "", maxSeq: -Infinity, inSeqOrder: true, rowMs: [], msById: new Map(), byId: new Map(), byShape: new Map(), byRole: new Map(), byInputRef: new Map(), sels: new Map(), ownRefs: new Map(), selsByPoolOrInput: new Map(), selsByRoot: new Map(), firstSelMsByRoot: new Map(), rootGapEpKey: new Map(), firstSelMsByGapEp: new Map(), earliestCellMs: new Map(), tplMs: [], made: new Map(), descOutcomes: new Map(), candDescribed: [], toolRefs: new Map(), hopBounds: new Map(), inputs: new Map(), childTemplates: new Map(), allChildTemplates: new Map(), startedHops: new Map(), startedHopType: new Map(), endedHops: new Map(), hopsBySel: new Map(), failuresBySel: new Map(), rootlessWalkFailures: [], walkFailures: [], endedCallsBySel: new Map(), selsWithEndedHop: new Set(), endedGapObsHops: [], servedDetectors: [], personWaits: [], personVerdicts: [], personCitedIds: new Set(), walkOutputs: new Map(), failedRootActs: new Set(), consumedCache: new Map(), coinedTargets: new Set(), coinedDescribedIds: new Set(), headCache: new Map() }; liveCache.set(all, s) }
+  if (s === undefined || s.len > all.length || (s.len > 0 && (all[0]?.id !== s.firstId || all[s.len - 1]?.id !== s.lastId))) { s = { len: 0, firstId: "", lastId: "", maxSeq: -Infinity, inSeqOrder: true, rowMs: [], msById: new Map(), byId: new Map(), byConceptId: new Map(), byShape: new Map(), byRole: new Map(), byInputRef: new Map(), sels: new Map(), ownRefs: new Map(), selsByPoolOrInput: new Map(), selsByRoot: new Map(), firstSelMsByRoot: new Map(), rootGapEpKey: new Map(), firstSelMsByGapEp: new Map(), earliestCellMs: new Map(), tplMs: [], made: new Map(), descOutcomes: new Map(), candDescribed: [], toolRefs: new Map(), hopBounds: new Map(), inputs: new Map(), childTemplates: new Map(), allChildTemplates: new Map(), startedHops: new Map(), startedHopType: new Map(), endedHops: new Map(), hopsBySel: new Map(), failuresBySel: new Map(), rootlessWalkFailures: [], walkFailures: [], endedCallsBySel: new Map(), selsWithEndedHop: new Set(), endedGapObsHops: [], servedDetectors: [], personWaits: [], personVerdicts: [], personCitedIds: new Set(), walkOutputs: new Map(), failedRootActs: new Set(), consumedCache: new Map(), coinedTargets: new Set(), coinedDescribedIds: new Set(), headCache: new Map() }; liveCache.set(all, s) }
   for (let i = s.len; i < all.length; i++) { ingestRow(s, all[i]!); s.len = i + 1 }
   s.firstId = all.length > 0 ? all[0]!.id : ""; s.lastId = all.length > 0 ? all[all.length - 1]!.id : ""; return s
 }
@@ -117,7 +117,7 @@ const failedHeadOf = (seen: Row[], lv: LiveIndex): Set<string> => {
   }
   return lv.failedHead
 }
-const indexExtras = new WeakMap<Index, { hopBounds: Map<string, string[]>; toolRefs: Map<string, string[]>; ownRefs: Map<string, string[]>; cache: Map<string, string[]>; consAt: Map<number, { consumedIds: Set<string>; consumersById: Map<string, Row[]> }>; chByModel: Map<string, string> }>()
+const indexExtras = new WeakMap<Index, { hopBounds: Map<string, string[]>; toolRefs: Map<string, string[]>; ownRefs: Map<string, string[]>; cache: Map<string, string[]>; consAt: Map<number, { consumedIds: Set<string>; consumersById: Map<string, Row[]> }>; chByModel: Map<string, string>; byConceptId: Map<string, Row> }>()
 export const indexOf = (seen: Row[]): Index => {
   const lv = liveOf(seen), idx: Index = { byId: lv.byId, sels: lv.sels, made: lv.made, inputs: lv.inputs, failed: failedHeadOf(seen, lv), childTemplates: lv.childTemplates }
   const chByModel = new Map<string, string>()
@@ -126,12 +126,12 @@ export const indexOf = (seen: Row[]): Index => {
     const m = typeof c.model === "string" && c.model !== "" ? c.model : (Array.isArray(c.calls) && typeof c.calls[0] === "object" && c.calls[0] !== null ? String(((c.calls[0] as { pointer?: { model?: unknown } }).pointer?.model) ?? "") : "")
     if (m !== "") { if (c.retired === true) chByModel.delete(m); else chByModel.set(m, c.id) }
   }
-  indexExtras.set(idx, { hopBounds: lv.hopBounds, toolRefs: lv.toolRefs, ownRefs: lv.ownRefs, cache: lv.consumedCache, consAt: new Map(), chByModel }); return idx
+  indexExtras.set(idx, { hopBounds: lv.hopBounds, toolRefs: lv.toolRefs, ownRefs: lv.ownRefs, cache: lv.consumedCache, consAt: new Map(), chByModel, byConceptId: lv.byConceptId }); return idx
 }
 const indexes = new WeakMap<Row[], { n: number; at: Map<number, Index> }>()
 const indexAt = (all: Row[], atSeq: number): Index => { const lv = liveOf(all), k = atSeq >= lv.maxSeq ? lv.maxSeq : atSeq; let c = indexes.get(all); if (c === undefined || c.n !== all.length) { c = { n: all.length, at: new Map() }; indexes.set(all, c) }; return c.at.get(k) ?? (() => { const i = indexOf(k === lv.maxSeq ? all : all.filter((r) => r.seq <= atSeq)); c.at.set(k, i); return i })() }
 const consumedOf = (index: Index): ((sel: Row) => string[]) => {
-  const { byId, sels, made, inputs, failed, childTemplates } = index, extras = indexExtras.get(index), cache = extras?.cache
+  const { byId, sels, made, inputs, failed, childTemplates } = index, extras = indexExtras.get(index), cache = extras?.cache, byConceptId = extras?.byConceptId
   const okRun = (sid: unknown): Row | undefined => { const s = sels.get(String(sid)); return s !== undefined && String(s.a ?? "").startsWith("run/") && !failed.has(s.id) ? s : undefined }
   return (sel: Row): string[] => {
     const hit = cache?.get(sel.id); if (hit !== undefined) return hit
@@ -143,7 +143,7 @@ const consumedOf = (index: Index): ((sel: Row) => string[]) => {
       const selRefs = [...ownRefs, ...(typeof sel.from === "string" ? [sel.from] : []), ...(took === undefined ? [] : [String(took)]), ...(extras?.toolRefs.get(sel.id) ?? []), ...(extras?.hopBounds.get(sel.id) ?? [])]
       res = a.startsWith("call/") ? [...new Set(selRefs)] : [...new Set([a.slice(4), ...((failed.has(sel.id) ? undefined : childTemplates.get(sel.id)) ?? []), ...selRefs])]
     } else {
-      res = (made.get(sel.id) ?? []).flatMap((p) => { const shown = new Set(refsOfRow(p)), ins = inputs.get(String(p.shape)) ?? new Set<string>(), rows = [...[...shown].filter((id) => ins.has(String(byId.get(id)?.shape))), ...[p.uses ?? []].flat().map(String).filter((id) => shown.has(id))]; return rows.filter((id) => byId.get(id)?.shape !== ACTIVITY_TEMPLATE || rows.some((x) => okRun(byId.get(x)?.selection_ref)?.a === `run/${id}`)) })
+      res = (made.get(sel.id) ?? []).flatMap((p) => { const shown = new Set(refsOfRow(p)), ins = inputs.get(String(p.shape)) ?? new Set<string>(), usedResolved = [p.uses ?? []].flat().map(String).filter((id) => shown.has(id)).map((id) => byId.has(id) ? id : (byConceptId?.get(id)?.id ?? id)), rows = [...[...shown].filter((id) => ins.has(String(byId.get(id)?.shape))), ...usedResolved]; return rows.filter((id) => byId.get(id)?.shape !== ACTIVITY_TEMPLATE || rows.some((x) => okRun(byId.get(x)?.selection_ref)?.a === `run/${id}`)) })
     }
     cache?.set(sel.id, res); return res
   }
@@ -285,7 +285,7 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
         if (!hadAns) {
           const rootSels = (lv.selsByRoot.get(askRow.id) ?? []).filter((x) => x.seq < o.seq && String(x.arm) === TREATED && !idx.failed.has(x.id) && typeof x.cell === "string" && x.cell !== "" && !isIdleCell(x.cell)).sort((a, b) => a.seq - b.seq)
           const lastSel = rootSels[rootSels.length - 1]
-          const refused = lastSel === undefined ? "untreated" : overtaken(askRow.id, o.seq) ? "person_later" : waitingAt(askRow.id, o.seq) ? "person_wait" : undefined
+          const refused = o.abstain === true ? "abstain" : lastSel === undefined ? "untreated" : overtaken(askRow.id, o.seq) ? "person_later" : waitingAt(askRow.id, o.seq) ? "person_wait" : undefined
           const isSupersededInterruption = o.why === "superseded_novelty_ask"
           const weights = new Map<string, number>()
           if (refused === undefined && lastSel !== undefined) {
@@ -304,7 +304,7 @@ const gradesOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
     const extGrader = o.role === PERSON || o.role === DETECTOR
     const ours = extGrader || [j?.input_refs].flat().some((id) => saw.some((r) => r !== undefined && r.id === String(id) && GIVEN.has(r.role))), clean = saw.every((r) => r !== undefined && (GIVEN.has(r.role) || answers.includes(r) || given(r)))
     const r = Number(o.r), deadline = j !== undefined && typeof j.within_ms === "number" && typeof j.at === "number", timely = !deadline || (r === 0 && Date.parse(String(o.t)) >= Number(j?.at)), lapse = deadline && r === 0 && timely
-    const refused = !(typeof o.r === "number" && Number.isFinite(r) && r >= 0 && r <= 1) ? "r" : judged.length !== 1 || !ours ? "judged" : s === undefined || !treated(s.id) || (!extGrader && !treated(o.selection_ref)) ? "untreated" : exempt(o, j) ? "exempt" : !extGrader && !(clean || lapse) ? "unclean" : !timely ? "untimely" : deadline && !extGrader ? "by_rule" : (lapse || o.role === DETECTOR) && j !== undefined && (overtaken(j.id, o.seq) || ownAsks(j, lapse).some((req) => overtaken(req, o.seq))) ? "person_later" : lapse && ownAsks(j, true).some((req) => waitingAt(req, o.seq)) ? "person_wait" : undefined
+    const refused = (o.role === DETECTOR && o.abstain === true) ? "abstain" : !(typeof o.r === "number" && Number.isFinite(r) && r >= 0 && r <= 1) ? "r" : judged.length !== 1 || !ours ? "judged" : s === undefined || !treated(s.id) || (!extGrader && !treated(o.selection_ref)) ? "untreated" : exempt(o, j) ? "exempt" : !extGrader && !(clean || lapse) ? "unclean" : !timely ? "untimely" : deadline && !extGrader ? "by_rule" : (lapse || o.role === DETECTOR) && j !== undefined && (overtaken(j.id, o.seq) || ownAsks(j, lapse).some((req) => overtaken(req, o.seq))) ? "person_later" : lapse && ownAsks(j, true).some((req) => waitingAt(req, o.seq)) ? "person_wait" : undefined
     let weights = new Map<string, number>()
     if (refused === undefined && s !== undefined) {
       const origin = { by: String(o.role), r }
@@ -700,7 +700,8 @@ export const contextUseGrades = memo(contextUseGradesOf, (r) => isCfg(r) || r.sh
 export const gapObservations = memo(gapObservationsOf, (r, lv) => isCfg(r) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === FAILURE && (() => { const fs = lv.sels.get(String(r.selection_ref)); return fs === undefined || [fs.root, fs.pool_refs, fs.input_refs].flat().some((id) => lv.byId.get(String(id))?.shape === GAP) })()) || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 const unconsumedSchemas = memo(unconsumedSchemasOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION) || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)) || (lv.coinedDescribedIds.size > 0 && ((r.role === DESCRIBED && lv.coinedTargets.has(String(r.shape))) || ((r.shape === SELECTION || r.role === DESCRIBED || (r.shape === HOP && r.bound !== undefined)) && [...refsOfRow(r), ...[r.uses ?? []].flat().map(String), ...boundIdsOf(r.bound), ...(typeof r.from === "string" ? [r.from] : []), ...(typeof (r.frontier as { id?: unknown } | undefined)?.id === "string" ? [String((r.frontier as { id: string }).id)] : [])].some((id) => lv.coinedDescribedIds.has(id))))))
 const childEndedHops = memo(childEndedHopsOf, (r, lv, maxSeq) => isCfg(r) || (r.shape === HOP && typeof r.template_ref === "string") || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || (r.shape === FAILURE && dirtyFail(r, lv, maxSeq)))
-const REGRESSION_GAP_CATEGORIES = new Set(["failing_test", "typecheck_error", "authority_widening", "gate_candidate_refused"])
+const REGRESSION_GAP_CATEGORIES = new Set(["failing_test", "typecheck_error", "authority_widening", "gate_candidate_refused", "producer_regression"])
+const GRAD_SHAPE_RE = /shape_name\s*:\s*["']([A-Za-z][A-Za-z0-9_]{2,63})["']/g
 const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] => {
   const t = travelAt(all, atSeq); if (t === undefined) return EMPTY_GRADES
   const lv = liveOf(all), lim = Math.min(asOf, atSeq), idx = indexAt(all, atSeq), { byId, sels, failed } = idx
@@ -720,6 +721,36 @@ const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
   const out: Grade[] = []
   const durMs = (t.durability_window_s ?? 3600) * 1000
   const openRegGaps = upTo(lv.byShape.get(GAP), lim, lv.maxSeq).filter((g) => g.role === DETECTOR && g.status === "open" && typeof g.repo === "string" && g.repo !== "" && REGRESSION_GAP_CATEGORIES.has(String(g.category ?? "")))
+  const installByCommit = new Map<string, number>(), installsByRepo = new Map<string, number[]>()
+  for (const r of upTo(lv.byShape.get(INFRA_WINDOW), lim, lv.maxSeq).filter((x) => x.role === OWNER && x.retracted !== true && x.retired !== true).sort((a, b) => a.seq - b.seq)) {
+    const seenR = new Set<string>()
+    for (const entry of [r.installed ?? []].flat()) {
+      if (typeof entry !== "object" || entry === null) continue
+      const obj = entry as { repo?: unknown; commit?: unknown; head?: unknown; sha?: unknown }
+      for (const k of [obj.commit, obj.head, obj.sha]) if (typeof k === "string" && k !== "" && !installByCommit.has(k)) installByCommit.set(k, r.seq)
+      if (typeof obj.repo === "string" && obj.repo !== "") seenR.add(obj.repo)
+    }
+    for (const rp of [r.repos ?? []].flat()) if (typeof rp === "string" && rp !== "") seenR.add(rp)
+    for (const rp of seenR) pushTo(installsByRepo, rp, r.seq)
+  }
+  const vesselsByRepo = new Map<string, Set<string>>()
+  for (const r of upTo(lv.byShape.get("repository"), lim, lv.maxSeq).filter((x) => x.role === OWNER && x.retired !== true && typeof x.repo === "string" && x.repo !== "")) {
+    const rp = String(r.repo), set = vesselsByRepo.get(rp) ?? new Set<string>([rp])
+    if (typeof r.vessel_id === "string" && r.vessel_id !== "") set.add(r.vessel_id)
+    for (const u of [r.units ?? []].flat()) if (typeof u === "string" && u !== "") set.add(u.replace(/\.service$/, ""))
+    vesselsByRepo.set(rp, set)
+  }
+  const diffShapesByTree = new Map<string, Set<string>>()
+  for (const d of upTo(lv.byShape.get("gitDiff"), lim, lv.maxSeq)) {
+    if (typeof d.tree !== "string" || d.tree === "" || typeof d.diff !== "string") continue
+    let set = diffShapesByTree.get(d.tree)
+    for (const m of d.diff.matchAll(GRAD_SHAPE_RE)) {
+      if (!set) { set = new Set<string>(); diffShapesByTree.set(d.tree, set) }
+      set.add(m[1]!)
+    }
+  }
+  type DeployedLand = { hop: Row; sel: Row; rootRow: Row; repo: string; head: string; tree: string; changed: string[]; deploySeq: number; nextDeploySeq: number; gradShapes: Set<string>; vessels: Set<string>; pureGrad: boolean }
+  const deployedLands: DeployedLand[] = []
   for (const h of upTo(lv.byShape.get(HOP), lim, lv.maxSeq)) {
     if (h.role !== WALK || h.phase !== "ended" || typeof h.output !== "object" || h.output === null) continue
     const o = h.output as Record<string, unknown>
@@ -727,19 +758,86 @@ const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
     const sel = sels.get(String(h.selection_ref ?? ""))
     if (sel === undefined || String(sel.arm) !== TREATED || failed.has(sel.id) || typeof sel.root !== "string") continue
     const rootRow = byId.get(sel.root)
-    if (rootRow === undefined || rootRow.shape === GAP) continue
-    const tree = typeof o.tree === "string" ? o.tree : ""
-    if (gradedRoots.has(rootRow.id) || (tree !== "" && gradedTrees.has(tree))) continue
-    const repo = typeof o.repo === "string" ? o.repo : ""
-    const hMs = Date.parse(String(h.t ?? ""))
-    const regressed = repo !== "" && openRegGaps.some((g) => g.repo === repo && g.seq > h.seq && (Number.isFinite(hMs) && Number.isFinite(Date.parse(String(g.t ?? ""))) ? (Date.parse(String(g.t)) - hMs) <= durMs : true))
-    const r = regressed ? 0 : 1
-    const baseW = creditWeights(idx, sel.id, t, { by: DETECTOR, r }, isGraderRow)
-    const mult = regressed ? t.w_close : (t.w_use_win ?? 0.5)
-    if (mult <= 0) continue
-    const weights = new Map([...baseW].map(([c, w]) => [c, w * mult]))
-    if (weights.size === 0) continue
-    out.push({ id: h.id, originId: h.id, ok: true, r, judged: sel.id, key: `viability-land|${rootRow.id}|${String(h.call_id ?? h.id)}`, cells: new Set(weights.keys()), weights, by: "viability", deadline: false })
+    if (rootRow === undefined) continue
+    const repo = typeof o.repo === "string" ? o.repo : "", head = typeof o.head === "string" ? o.head : "", tree = typeof o.tree === "string" ? o.tree : ""
+    const changed = Array.isArray(o.changed) ? o.changed.map(String) : []
+    const deploySeq = (head !== "" ? installByCommit.get(head) : undefined) ?? (repo !== "" ? (installsByRepo.get(repo) ?? []).find((sq) => sq >= h.seq) : undefined) ?? h.seq
+    const gradShapes = new Set<string>(tree !== "" ? (diffShapesByTree.get(tree) ?? []) : [])
+    const vessels = vesselsByRepo.get(repo) ?? new Set<string>(repo !== "" ? [repo] : [])
+    const pureGrad = changed.length > 0 && changed.every((f) => f.startsWith("src/graduated/") || f.startsWith("test/graduated"))
+    deployedLands.push({ hop: h, sel, rootRow, repo, head, tree, changed, deploySeq, nextDeploySeq: Infinity, gradShapes, vessels, pureGrad })
+  }
+  deployedLands.sort((a, b) => a.deploySeq - b.deploySeq || a.hop.seq - b.hop.seq)
+  for (let i = 0; i < deployedLands.length; i++) {
+    const cur = deployedLands[i]!
+    for (let j = i + 1; j < deployedLands.length; j++) {
+      const nxt = deployedLands[j]!
+      if (nxt.repo !== cur.repo || nxt.deploySeq <= cur.deploySeq) continue
+      if (cur.pureGrad && nxt.pureGrad && !cur.changed.some((f) => nxt.changed.includes(f))) continue
+      cur.nextDeploySeq = nxt.deploySeq; break
+    }
+  }
+  const consumed = consumedOf(idx)
+  for (const dl of deployedLands) {
+    const h = dl.hop, hMs = Date.parse(String(h.t ?? ""))
+    const regGap = dl.repo !== "" ? openRegGaps.find((g) => g.repo === dl.repo && g.seq > dl.deploySeq && g.seq < dl.nextDeploySeq && (Number.isFinite(hMs) && Number.isFinite(Date.parse(String(g.t ?? ""))) ? (Date.parse(String(g.t)) - hMs) <= durMs : true)) : undefined
+    if (regGap !== undefined) {
+      const baseW = creditWeights(idx, dl.sel.id, t, { by: DETECTOR, r: 0 }, isGraderRow)
+      const weights = new Map([...baseW].map(([c, w]) => [c, w * t.w_close]))
+      if (weights.size > 0) out.push({ id: regGap.id, originId: regGap.id, ok: true, r: 0, judged: dl.sel.id, key: `post-deploy-reg|${h.id}|${regGap.id}`, cells: new Set(weights.keys()), weights, by: "viability", deadline: false })
+    } else if (dl.rootRow.shape !== GAP && !gradedRoots.has(dl.rootRow.id) && !(dl.tree !== "" && gradedTrees.has(dl.tree))) {
+      const baseW = creditWeights(idx, dl.sel.id, t, { by: DETECTOR, r: 1 }, isGraderRow)
+      const mult = t.w_use_win ?? 0.5
+      if (mult > 0) {
+        const weights = new Map([...baseW].map(([c, w]) => [c, w * mult]))
+        if (weights.size > 0) out.push({ id: h.id, originId: h.id, ok: true, r: 1, judged: dl.sel.id, key: `viability-land|${dl.rootRow.id}|${String(h.call_id ?? h.id)}`, cells: new Set(weights.keys()), weights, by: "viability", deadline: false })
+      }
+    }
+  }
+  if (deployedLands.length > 0) {
+    for (const k of st) {
+      if (!k.ok || k.by !== PERSON) continue
+      const kSeq = byId.get(k.originId ?? k.id)?.seq ?? byId.get(k.judged)?.seq ?? 0
+      const epRoots = new Set(rootsOfStandingJudged(byId.get(k.judged), sels))
+      const epSels: Row[] = []
+      for (const rid of epRoots) for (const s of lv.selsByRoot.get(rid) ?? []) if (s.seq <= lim && String(s.arm) === TREATED && !failed.has(s.id)) epSels.push(s)
+      const epRefRows = new Set<Row>()
+      for (const rid of epRoots) { const rr = byId.get(rid); if (rr) epRefRows.add(rr) }
+      for (const s of epSels) for (const cid of consumed(s)) { const cr = byId.get(cid); if (cr) epRefRows.add(cr) }
+      const jRow = byId.get(k.judged)
+      if (jRow) for (const ref of refsOfRow(jRow)) { const rr = byId.get(ref); if (rr) epRefRows.add(rr) }
+      for (const dl of deployedLands) {
+        if (kSeq <= dl.deploySeq || epRoots.has(dl.rootRow.id)) continue
+        let matchedGradShape: string | undefined
+        if (dl.gradShapes.size > 0) {
+          for (const s of epSels) {
+            if (!(s.seq > dl.deploySeq && s.seq < dl.nextDeploySeq)) continue
+            const act = String(s.a ?? "")
+            if (act.startsWith("call/")) {
+              const sh = act.slice(5).split("@")[0] ?? ""
+              if (dl.gradShapes.has(sh)) { matchedGradShape = sh; break }
+            } else if (act.startsWith("run/")) {
+              for (const hh of lv.hopsBySel.get(s.id) ?? []) {
+                const sh = typeof hh.pointer_type === "string" ? hh.pointer_type : ""
+                if (dl.gradShapes.has(sh)) { matchedGradShape = sh; break }
+              }
+              if (matchedGradShape) break
+            }
+          }
+        }
+        const matchedVessel = matchedGradShape === undefined && !dl.pureGrad && dl.vessels.size > 0 && [...epRefRows].some((r) => !BOOKKEEPING.has(r.shape) && r.seq > dl.deploySeq && r.seq < dl.nextDeploySeq && dl.vessels.has(String(r.writer ?? "")))
+        if (matchedGradShape === undefined && !matchedVessel) continue
+        const mult = t.gamma * (k.r === 0 ? t.w_person : (t.w_use_win ?? 0.2))
+        if (mult <= 0) continue
+        const baseW = creditWeights(idx, dl.sel.id, t, { by: PERSON, r: k.r }, isGraderRow)
+        const weights = new Map([...baseW].map(([c, w]) => [c, w * mult]))
+        if (k.r === 0 && matchedGradShape !== undefined) {
+          const gradCell = epSels.find((s) => String(s.a ?? "").startsWith(`call/${matchedGradShape}`))?.cell ?? `call/${matchedGradShape}`
+          weights.set(String(gradCell), Math.max(weights.get(String(gradCell)) ?? 0, mult))
+        }
+        if (weights.size > 0) out.push({ id: k.id, originId: k.originId ?? k.id, ok: true, r: k.r, judged: dl.sel.id, key: `post-deploy-outcome|${dl.hop.id}|${k.id}`, cells: new Set(weights.keys()), weights, by: "viability", deadline: false })
+      }
+    }
   }
   const canonVal = (v: unknown): unknown => Array.isArray(v) ? v.map(canonVal) : typeof v === "object" && v !== null ? Object.fromEntries(Object.keys(v as Record<string, unknown>).sort().map((k) => [k, canonVal((v as Record<string, unknown>)[k])])) : v
   const canonNonMeta = (r: Row): string => JSON.stringify(Object.fromEntries(Object.keys(r).filter((k) => !META_KEYS.has(k)).sort().map((k) => [k, canonVal(r[k])])))
@@ -809,7 +907,7 @@ const processViabilityOf = (all: Row[], asOf: number, atSeq: number): Grade[] =>
   }
   return out.length > 0 ? out : EMPTY_GRADES
 }
-export const processViability = memo(processViabilityOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP || (r.role === DESCRIBED && r.shape === "request" && typeof r.none === "string") || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === "gitLand") || (r.shape === SELECTION && typeof r.root === "string") || (r.shape === FAILURE && (r.ends === "stall" || dirtyFail(r, lv, maxSeq))))
+export const processViability = memo(processViabilityOf, (r, lv, maxSeq) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP || r.shape === "gitDiff" || r.shape === "conceptStored" || (r.role === DESCRIBED && r.shape === "request" && typeof r.none === "string") || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === "gitLand") || (r.shape === SELECTION && typeof r.root === "string") || (r.shape === FAILURE && (r.ends === "stall" || dirtyFail(r, lv, maxSeq))))
 export const observerStats = memo(observerStatsOf, (r, lv) => isCfg(r) || (r.role === PERSON && (r.r === 0 || r.r === 1)) || (r.role === DETECTOR && (r.r === 0 || r.r === 1) && refsOfRow(r).some((id) => lv.personCitedIds.has(id))) || r.shape === GAP || r.shape === GAP_OBSERVATION || (r.shape === HOP && r.phase === "ended" && (r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION))
 const standMemo = new WeakMap<Grade[], Grade[]>(); export const standing = (all: Row[], asOf: number, atSeq: number): Grade[] => { const g = grades(all, asOf, atSeq); let s = standMemo.get(g); if (s === undefined) { s = latestOf(g); standMemo.set(g, s) }; return s }
 export const fresh = { grades: gradesOf, moveFailures: moveFailuresOf, gapObservations: gapObservationsOf, landGrades: landGradesOf }
@@ -1259,7 +1357,26 @@ const computeUnlockIgIndex = memo(function computeUnlockIgIndexOf(all: Row[], as
 export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: number, opts?: { psi?: boolean }): Array<Post & { from: Level; psi?: PsiMap; ms?: number; ig?: number }> => {
   const lv = liveOf(all), idx = indexAt(all, atSeq), byIdR = idx.byId, priors = upTo(lv.byShape.get(PRIOR), atSeq, lv.maxSeq).filter((r) => r.role === OWNER), t = travelAt(all, atSeq), ci = cellIdxOf(all, asOf, atSeq, t), { latest, parts, byCell, byVessel, byMove, byKind, byAsker, anyCell } = ci, psiLookup = opts?.psi === true ? computePsiIndex(all, asOf, atSeq) : undefined, msLookup = opts?.psi === true ? computeMsIndex(all, asOf, atSeq) : undefined, igLookup = opts?.psi === true ? computeUnlockIgIndex(all, asOf, atSeq) : undefined, part = partOf
   const postKey = `${priors.map((r) => r.id).join(",")}|${t?.prior_count}|${t?.surprise_threshold}|${t?.surprise_decay}`; if (ci.postKey !== postKey) { ci.postKey = postKey; ci.postMemo.clear() }
-  const isCtx = (c: unknown): c is `context|${string}` => typeof c === "string" && c.startsWith("context|"), isRoot = (c: unknown): c is `root:${string}` => typeof c === "string" && c.startsWith("root:"), isObs = (c: unknown): c is `observer:${string}` => typeof c === "string" && c.startsWith("observer:"), obsCal = cells.some(isObs) ? observerStats(all, asOf, atSeq) : undefined
+  const isCtx = (c: unknown): c is `context|${string}` => typeof c === "string" && c.startsWith("context|"), isConcept = (c: unknown): c is `concept|${string}` => typeof c === "string" && c.startsWith("concept|"), isRoot = (c: unknown): c is `root:${string}` => typeof c === "string" && c.startsWith("root:"), isObs = (c: unknown): c is `observer:${string}` => typeof c === "string" && c.startsWith("observer:"), obsCal = cells.some(isObs) ? observerStats(all, asOf, atSeq) : undefined
+  const conceptStats = new Map<string, StatSum>()
+  if (cells.some(isConcept)) {
+    const rootR = new Map<string, number>()
+    for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) for (const id of rootsOfStandingJudged(byIdR.get(k.judged), idx.sels)) rootR.set(id, k.r)
+    for (const k of gapObservations(all, asOf, atSeq)) if (k.ok && k.by === DETECTOR) { rootR.set(k.id, k.r); const r = idx.sels.get(k.judged)?.root; if (typeof r === "string") rootR.set(r, k.r) }
+    const seenEpConcept = new Set<string>()
+    for (const d of upTo(lv.byRole.get(DESCRIBED), Math.min(asOf, atSeq), lv.maxSeq)) {
+      const s = idx.sels.get(String(d.selection_ref ?? ""))
+      if (s === undefined || String(s.arm) !== TREATED || idx.failed.has(s.id) || typeof s.root !== "string") continue
+      const rVal = rootR.get(s.root); if (rVal === undefined) continue
+      for (const u of [d.uses ?? []].flat().map(String)) {
+        const row = byIdR.get(u)
+        const cid = row !== undefined ? (row.shape === "conceptStored" && typeof row.concept_id === "string" ? row.concept_id : undefined) : (u.startsWith("concept_") || lv.byConceptId.has(u) ? u : undefined)
+        if (!cid) continue
+        const epKey = `${s.root}\0${cid}`; if (seenEpConcept.has(epKey)) continue; seenEpConcept.add(epKey)
+        const st = conceptStats.get(cid) ?? { wins: 0, losses: 0 }; st.wins += rVal; st.losses += (1 - rVal); conceptStats.set(cid, st)
+      }
+    }
+  }
   let rootByEp = new Map<string, StatSum>(), rootByAsker = new Map<string, StatSum>(), rootByKind = new Map<string, StatSum>(), rootScale = 1
   const rootGapEpKey = atSeq >= lv.maxSeq ? lv.rootGapEpKey : new Map<string, string>(), decayedRoots = new Set<string>(), unreachedLoss = new Map<string, number>()
   if (cells.some(isRoot)) {
@@ -1287,10 +1404,11 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
     }
   }
   const ctxByCell = new Map<string, Grade[]>(); if (cells.some(isCtx)) for (const k of contextUseGrades(all, asOf, atSeq)) for (const x of k.cells) { const l = ctxByCell.get(x) ?? []; if (l[l.length - 1] !== k) l.push(k); ctxByCell.set(x, l) }
-  const defaultPrior = priors.filter((r) => r.default === true && r.cell == null).at(-1); if (anyCell) for (const c of cells) if (!isCtx(c) && !isRoot(c) && !isObs(c)) part(c)
+  const defaultPrior = priors.filter((r) => r.default === true && r.cell == null).at(-1); if (anyCell) for (const c of cells) if (!isCtx(c) && !isConcept(c) && !isRoot(c) && !isObs(c)) part(c)
   return cells.map((c) => {
     const own = priors.filter((r) => String(r.cell) === c), p0 = own.reduce((_, r) => ({ alpha: Number(r.alpha0), beta: Number(r.beta0) }), { alpha: 1, beta: 1 }), start = () => defaultPrior === undefined ? p0 : { alpha: Number(defaultPrior.alpha0), beta: Number(defaultPrior.beta0) }
     if (isObs(c)) { const s = obsCal?.get(c), w = s?.wins ?? 0, l = s?.losses ?? 0; return { cell: c, alpha: p0.alpha + w, beta: p0.beta + l, from: w + l > 0 ? "cell" : "none" } }
+    if (isConcept(c)) { const s = conceptStats.get(c.slice(8)), w = s?.wins ?? 0, l = s?.losses ?? 0; return { cell: c, alpha: p0.alpha + w, beta: p0.beta + l, from: w + l > 0 ? "cell" : "none" } }
     if (isCtx(c)) {
       const mine = ctxByCell.get(c) ?? [], wins = mine.reduce((s, k) => s + k.r * (k.weights.get(c) ?? 0), 0), losses = mine.reduce((s, k) => s + (1 - k.r) * (k.weights.get(c) ?? 0), 0)
       if (own.length > 0) return { cell: c, alpha: p0.alpha + wins, beta: p0.beta + losses, from: mine.length > 0 ? "cell" : "none" }
