@@ -57,10 +57,14 @@ describe("records-vessel empirical usd fold, probeVerdict concept attribution, a
     add("hop", "walk", { phase: "started", kind: "produce", call_id: "c3", selection_ref: sProd2.id, pointer_type: "request" })
     add("hop", "walk", { phase: "ended", kind: "produce", call_id: "c3", selection_ref: sProd2.id, pointer_type: "request", output: { declined: true, spend: { model: "m-paid", cost_usd: 0.002 } } })
 
-    const withPsi = foldFrom(rows, ["call/target_inspect|world_changed,asker:person", `produce/request/${ch.id}|world_changed,asker:person`, `produce/answer/${ch.id}|world_changed,asker:person`], 1e9, 1e9, { psi: true })
+    const tplZero = add("activity_template", "walk", { sig: { in: ["world_changed"], out: ["targetDescriptor"] }, calls: [{ shape: "untried_call", pointer: {} }] }, "tpl-zero")
+    const withPsi = foldFrom(rows, ["call/target_inspect|world_changed,asker:person", `produce/request/${ch.id}|world_changed,asker:person`, `produce/answer/${ch.id}|world_changed,asker:person`, "wait-for|idle", "call/untried_call|world_changed,asker:person", `run/${tplZero.id}|world_changed,asker:person`], 1e9, 1e9, { psi: true })
     expect(withPsi[0]?.usd).toBe(0)
     expect(withPsi[1]?.usd).toBe(0.003) // average of 0.004 and 0.002
     expect(withPsi[2]?.usd).toBe(0.003) // channel-level fallback
+    expect(withPsi[3]?.usd).toBe(0) // $0 wait-for reservation arm
+    expect(withPsi[4]?.usd).toBe(0) // untried deterministic call/*
+    expect(withPsi[5]?.usd).toBe(0) // untried deterministic run/* without via_ref
 
     // Without psi, usd is omitted and V1 verifySelections has 0 mismatches
     const withoutPsi = foldFrom(rows, ["call/target_inspect|world_changed,asker:person"], 1e9, 1e9)
@@ -71,7 +75,7 @@ describe("records-vessel empirical usd fold, probeVerdict concept attribution, a
     expect(v1.checked).toBe(2)
   })
 
-  test("[MUST-FAIL] detector probeVerdict credits call/target_expect, upstream produce/request, and uses concepts without closing a person ask", () => {
+  test("[MUST-FAIL] unified detector outcome on probeExpectation credits call/target_expect, upstream produce/request, and uses concepts without closing a person ask", () => {
     const w = (r: Record<string, unknown>, writer: string, role: string) => store.write(r, writer, role).body as Row
     w({ shape: "credits", target: "selection", w_person: 1, w_lapse: 1, w_close: 1, gamma: 0.5, depth: 4 }, "owner", "owner")
     w({ shape: "arm", vessel_id: "walk-pv", arm: "treated", as_of_seq: 1e9 }, "owner", "owner")
@@ -83,8 +87,8 @@ describe("records-vessel empirical usd fold, probeVerdict concept attribution, a
     const sExp = w({ shape: "selection", arm: "treated", a: "call/target_expect", cell: "call/target_expect|request,asker:person", root: ask.id, from: req.id, pool_refs: [ask.id], input_refs: [ask.id, req.id] }, "walk-pv", "walk")
     const pe = w({ shape: "probeExpectation", selection_ref: sExp.id, call_id: "ce1", path: "parity", op: "eq", expected: "odd", input_refs: [ask.id, req.id] }, "walk-pv", "walk")
 
-    // Detector settles probeExpectation with r=1, citing ONLY [pe.id] (never person ask id!)
-    w({ shape: "probeVerdict", r: 1, expectation_ref: pe.id, matched: true, input_refs: [pe.id] }, "horizon-vessel", "detector")
+    // Detector settles probeExpectation with unified shape:"outcome" r=1, citing ONLY [pe.id] (never person ask id!)
+    w({ shape: "outcome", r: 1, expectation_ref: pe.id, matched: true, input_refs: [pe.id] }, "horizon-vessel", "detector")
 
     const posts = foldFrom(store.rows, ["call/target_expect|request,asker:person", "produce/request/ch1|world_changed,asker:person", "concept|concept_abc123"], 1e9, 1e9)
     expect(posts[0]!.alpha).toBeGreaterThan(1)
@@ -96,7 +100,7 @@ describe("records-vessel empirical usd fold, probeVerdict concept attribution, a
     expect(ep.roots.some((r) => r.root.id === ask.id)).toBe(true)
   })
 
-  test("[MUST-FAIL] shared() prunes fresh un-proven earned templates after >= 4 skip failures and re-admits after detector served recovery", () => {
+  test("[MUST-FAIL] shared() prunes broken earned templates (including alpha > 1) after >= 4 post-run skip failures and re-admits after detector served recovery", () => {
     const w = (r: Record<string, unknown>, writer: string, role: string) => store.write(r, writer, role).body as Row
     w({ shape: "arm", vessel_id: "walk-skip", arm: "treated", as_of_seq: 1e9 }, "owner", "owner")
     w({ shape: "shape_schema", target: "request", inputs: [{ shape: "world_changed", ask: true }] }, "owner", "owner")
@@ -114,9 +118,17 @@ describe("records-vessel empirical usd fold, probeVerdict concept attribution, a
     const sTpl = w({ shape: "selection", arm: "treated", a: "produce/activity_template/ch1", cell: "produce/activity_template/ch1|outcome,asker:person", root: ask0.id, pool_refs: [ask0.id] }, "walk-skip", "walk")
     const tpl = w({ shape: "activity_template", selection_ref: sTpl.id, root: ask0.id, sig: { in: ["world_changed"], out: ["x"] }, calls: [{ shape: "retired_era_c_tool", pointer: {} }], input_refs: [ask0.id] }, "described", "described")
 
+    // Give tpl an alpha > 1 win before its tool breaks so we verify alpha > 1 templates also quarantine!
+    const askWin = w({ shape: "world_changed", what: "win-ep" }, "u1", "person")
+    const sRun = w({ shape: "selection", arm: "treated", a: `run/${tpl.id}`, cell: `run/${tpl.id}|world_changed,asker:person`, root: askWin.id, pool_refs: [askWin.id] }, "walk-skip", "walk")
+    w({ shape: "hop", phase: "started", kind: "call", call_id: "cw", selection_ref: sRun.id, pointer_type: "retired_era_c_tool" }, "walk-skip", "walk")
+    w({ shape: "hop", phase: "ended", kind: "call", call_id: "cw", selection_ref: sRun.id, pointer_type: "retired_era_c_tool", output: { shape: "x", ok: true } }, "walk-skip", "walk")
+    const outX = w({ shape: "x", selection_ref: sRun.id, call_id: "cw", ok: true, input_refs: [askWin.id] }, "walk-skip", "walk")
+    w({ shape: "outcome", r: 1, event_ref: outX.id, input_refs: [askWin.id, outX.id] }, "u1", "person")
+
     expect(store.episodes("walk-skip").shared.some((r) => r.id === tpl.id)).toBe(true)
 
-    // 4 distinct episodes skip this fresh template for unserved retired_era_c_tool -> pruned from shared
+    // 4 distinct episodes skip this alpha > 1 template after its last successful run -> pruned from shared
     for (let i = 1; i <= 4; i++) {
       const a = w({ shape: "world_changed", what: `ep-${i}` }, "u1", "person")
       const s = w({ shape: "selection", arm: "treated", a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed,asker:person", root: a.id, pool_refs: [a.id] }, "walk-skip", "walk")

@@ -87,10 +87,12 @@ const closed = (byRule = true): Set<string> => {
   for (const g of st) {
     if (!byRule && g.by === LAPSE) continue
     const j = byId.get(g.judged), rids = rootsOfJudged(j, byId, declared)
+    const oRow = j?.role === WALK ? byId.get(g.id) : undefined
+    const oRefs = oRow ? new Set([oRow.root, ...(Array.isArray(oRow.input_refs) ? oRow.input_refs : [oRow.input_refs])].filter((x) => x !== undefined && x !== null && x !== "").map(String)) : undefined
     if ((g.r === 1 && (g.by === PERSON || g.by === DETECTOR) && !promises(rows, j)) || (g.r === 0 && g.deadline)) {
-      for (const id of rids) out.add(id)
+      for (const id of rids) if (oRefs === undefined || oRefs.has(id)) out.add(id)
     } else if (g.r === 0 && g.by === DETECTOR) {
-      for (const id of rids) if (byId.get(id)?.role === DETECTOR) out.add(id)
+      for (const id of rids) if (byId.get(id)?.role === DETECTOR && (oRefs === undefined || oRefs.has(id))) out.add(id)
     }
   }
   for (const o of lv.byShape.get(OUTCOME) ?? []) {
@@ -223,7 +225,10 @@ const rootRows = (w: string, roots: Row[]): Row[][] => {
             }
           }
         }
-        for (const ref of [row.input_refs ?? []].flat().map(String)) {
+        const ancRefs = row.role === DESCRIBED && (Array.isArray(row.uses) || row.shape === "request")
+          ? [row.root, ...(Array.isArray(row.uses) ? row.uses : [])]
+          : [row.input_refs ?? []]
+        for (const ref of ancRefs.flat().filter((x) => x !== undefined && x !== null).map(String)) {
           if (ref !== "" && !seenAnc.has(ref)) next.push(ref)
         }
       }
@@ -404,9 +409,17 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
     const sh = String(d.served ?? "")
     if (sh !== "" && d.seq > (servedSeqByShape.get(sh) ?? -1)) servedSeqByShape.set(sh, d.seq)
   }
+  const lastOkRunSeqByTpl = new Map<string, number>()
+  for (const s of lv.sels.values()) {
+    const a = String(s.a ?? "")
+    if (!a.startsWith("run/") || a === "run/ephemeral" || (lv.endedCallsBySel.get(s.id)?.length ?? 0) === 0 || (lv.failuresBySel.get(s.id)?.some((f) => f.kind !== "skip") ?? false)) continue
+    const tid = a.slice(4)
+    if (s.seq > (lastOkRunSeqByTpl.get(tid) ?? -1)) lastOkRunSeqByTpl.set(tid, s.seq)
+  }
   const skippedRootsByTpl = new Map<string, Set<string>>()
   for (const f of lv.byShape.get(FAILURE) ?? []) {
     if (f.role !== WALK || f.kind !== "skip" || typeof f.template_ref !== "string" || f.template_ref === "") continue
+    if (f.seq <= (lastOkRunSeqByTpl.get(f.template_ref) ?? -1)) continue
     const unserved = [f.unserved ?? []].flat().map(String).filter(Boolean)
     if (unserved.length > 0 && unserved.every((tok) => (servedSeqByShape.get(tok) ?? -1) > f.seq)) continue
     const ep = String(lv.sels.get(String(f.selection_ref ?? ""))?.root ?? f.root ?? [f.input_refs ?? []].flat()[0] ?? f.id)
@@ -417,8 +430,7 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
   const provenByKey = new Map<string, { row: Row; rate: number }>(), legacyIds: string[] = [], freshCands: Array<{ row: Row; sigKey: string }> = []
   for (const r of clean) {
     const stats = statsByTpl.get(r.id) ?? { n: 0, alpha: 1, beta: 1, rate: 0.5 }
-    if (isRetiredByNegativeLift(stats)) continue
-    if (stats.alpha <= 1 && (skippedRootsByTpl.get(r.id)?.size ?? 0) >= 4) continue
+    if (isRetiredByNegativeLift(stats) || (skippedRootsByTpl.get(r.id)?.size ?? 0) >= 4) continue
     if (r.sig === undefined) { if (keepsUp) legacyIds.push(r.id); continue }
     const sigKey = sigKeyOf(r)
     if (stats.alpha > 1) { const prev = provenByKey.get(sigKey); if (prev === undefined || stats.rate > prev.rate || (stats.rate === prev.rate && r.seq > prev.row.seq)) provenByKey.set(sigKey, { row: r, rate: stats.rate }) }
