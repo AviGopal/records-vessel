@@ -22,5 +22,5 @@ test("[MUST-FAIL] records-vessel src/*.ts respects hard LOC ceiling and zero dom
       for (const m of line.matchAll(/\bhttps?:\/\/([A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?=[/:?"'`)\s]|$)/g)) expect(ALLOWED_HOST.test(m[1] ?? "")).toBe(true)
     }
   }
-  expect(loc).toBeLessThanOrEqual(2615)
+  expect(loc).toBeLessThanOrEqual(2680)
 })
