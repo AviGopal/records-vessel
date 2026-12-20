@@ -15,9 +15,10 @@ type PsiBucket = { sum: Record<string, number>; n: number }
 type PsiState = { gamma: number; maxD: number; len: number; produced: Map<string, Set<string>>; fwd: Map<string, string[]>; rev: Map<string, string[]>; occBySel: Map<string, PsiMap>; byCell: Map<string, PsiBucket>; byAsker: Map<string, Map<string, PsiBucket>>; byMove: Map<string, PsiBucket>; byKind: Map<string, PsiBucket>; stepIdx: Map<string, number>; rootCounts: Map<string, number> }
 type MsBucket = { sum: number; n: number }
 type MsState = { len: number; channelIds: Set<string>; dtBySel: Map<string, number>; byCell: Map<string, MsBucket>; byAsker: Map<string, Map<string, MsBucket>>; byMove: Map<string, MsBucket>; byChannel: Map<string, MsBucket> }
+type UsdState = { len: number; channelIds: Set<string>; usdBySel: Map<string, number>; byCell: Map<string, MsBucket>; byAsker: Map<string, Map<string, MsBucket>>; byMove: Map<string, MsBucket>; byChannel: Map<string, MsBucket> }
 type ConsState = { len: number; maxSeq: number; consumedIds: Set<string>; consumersById: Map<string, Row[]> }
 type HeadCache = { len: number; maxSeq: number; val: unknown; nextDueAt?: number }
-export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byConceptId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; byInputRef: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; rootGapEpKey: Map<string, string>; firstSelMsByGapEp: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; descOutcomes: Map<string, Row[]>; candDescribed: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; walkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; servedDetectors: Row[]; personWaits: Row[]; personVerdicts: Row[]; personCitedIds: Set<string>; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; coinedTargets: Set<string>; coinedDescribedIds: Set<string>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; msState?: MsState; consState?: ConsState; headCache: Map<string, HeadCache> }
+export type LiveIndex = { len: number; firstId: string; lastId: string; maxSeq: number; inSeqOrder: boolean; rowMs: number[]; msById: Map<string, number>; byId: Map<string, Row>; byConceptId: Map<string, Row>; byShape: Map<string, Row[]>; byRole: Map<string, Row[]>; byInputRef: Map<string, Row[]>; sels: Map<string, Row>; ownRefs: Map<string, string[]>; selsByPoolOrInput: Map<string, Row[]>; selsByRoot: Map<string, Row[]>; firstSelMsByRoot: Map<string, number>; rootGapEpKey: Map<string, string>; firstSelMsByGapEp: Map<string, number>; earliestCellMs: Map<string, number>; tplMs: number[]; made: Map<string, Row[]>; descOutcomes: Map<string, Row[]>; candDescribed: Row[]; toolRefs: Map<string, string[]>; hopBounds: Map<string, string[]>; inputs: Map<string, Set<string>>; childTemplates: Map<string, string[]>; allChildTemplates: Map<string, Set<string>>; startedHops: Map<string, Row>; startedHopType: Map<string, string>; endedHops: Map<string, Row>; hopsBySel: Map<string, Row[]>; failuresBySel: Map<string, Row[]>; rootlessWalkFailures: Row[]; walkFailures: Row[]; endedCallsBySel: Map<string, Array<{ seq: number; call_id: string; writer: string }>>; selsWithEndedHop: Set<string>; endedGapObsHops: Row[]; servedDetectors: Row[]; personWaits: Row[]; personVerdicts: Row[]; personCitedIds: Set<string>; walkOutputs: Map<string, Row[]>; failedRootActs: Set<string>; consumedCache: Map<string, string[]>; coinedTargets: Set<string>; coinedDescribedIds: Set<string>; infraWin?: InfraWindow[]; failedHead?: Set<string>; psiState?: PsiState; msState?: MsState; usdState?: UsdState; consState?: ConsState; headCache: Map<string, HeadCache> }
 const GIVEN = new Set([PERSON, OWNER, OPERATOR]), GRADERS = new Set([DESCRIBED, PERSON, DETECTOR]), CROSSES = new Set([PERSON, DETECTOR]), BOOKKEEPING = new Set([SELECTION, HOP, FAILURE]), NOT_THE_REQUEST = new Set([401, 403, 408, 429]), CONSTITUTIONAL_DESCRIBED = new Set(["request", "answer", "land_verdict", SHAPE_SCHEMA, ACTIVITY_TEMPLATE, OUTCOME, "due"]), EMPTY_GRADES: Grade[] = []
 const META_KEYS = new Set(["shape", "id", "seq", "t", "writer", "role", "input_refs", "r", "user_id", "vessel_id", "reason", "note", "comment", "meta", "call_id", "selection_ref", "root", "pool_refs"])
 const DEFAULT_TEST_REASONS = ["named_tests_pass", "named_tests_absent", "suite_passes_again", "testgate_budget_recovered"], DEFAULT_TEST_CATEGORIES = ["failing_test", "typecheck_error"]
@@ -1122,6 +1123,62 @@ const computeMsIndex = memo(function computeMsIndexOf(all: Row[], asOf: number, 
   for (const s of sels.values()) { const dt = selDt(s); if (dt !== undefined) { st.dtBySel.set(s.id, dt); applyMs(st, s, dt, 1) } }
   if (isHead) lv.msState = st; return lookup(st)
 }, (r) => isCfg(r) || (r.role === OWNER && r.shape === CHANNEL) || (r.shape === HOP && r.phase === "ended") || (r.shape === FAILURE && r.role === WALK))
+const applyUsd = (st: UsdState, s: Row, u: number, sign: 1 | -1) => {
+  const c = String(s.cell), mv = baseMove(move(c)), ak = asker(c)
+  addMsBucket(st.byCell, c, u, sign); addMsBucket(st.byMove, mv, u, sign)
+  if (ak !== undefined) { let m = st.byAsker.get(mv); if (m === undefined) { if (sign < 0) return; m = new Map(); st.byAsker.set(mv, m) }; addMsBucket(m, ak, u, sign) }
+  if (kindOf(c) === "produce") { const segs = mv.split("/"), chId = segs.length >= 3 ? segs[segs.length - 1] : undefined; if (chId !== undefined && st.channelIds.has(chId)) addMsBucket(st.byChannel, chId, u, sign) }
+}
+const computeUsdIndex = memo(function computeUsdIndexOf(all: Row[], asOf: number, atSeq: number): (cell: string) => number | undefined {
+  if (asOf <= 0) return () => undefined
+  const lim = Math.min(asOf, atSeq), lv = liveOf(all), idx = indexAt(all, atSeq), { sels } = idx
+  const usdOfSpend = (sp: unknown): number | undefined => { const u = (sp as { cost_usd?: unknown } | null | undefined)?.cost_usd; return typeof u === "number" && Number.isFinite(u) && u >= 0 ? u : undefined }
+  const selUsd = (s: Row): number | undefined => {
+    if (s.seq > lim || String(s.arm) !== TREATED || typeof s.cell !== "string" || isIdleCell(s.cell)) return undefined
+    const byCall = new Map<string, number>()
+    const note = (key: string, u: number | undefined) => { if (u !== undefined) byCall.set(key, Math.max(byCall.get(key) ?? 0, u)) }
+    const keyOf = (r: Row): string => typeof r.call_id === "string" && r.call_id !== "" ? r.call_id : r.id
+    let hasMade = false
+    for (const r of lv.made.get(s.id) ?? []) if (r.seq <= lim) { hasMade = true; note(keyOf(r), usdOfSpend(r.spend)) }
+    for (const r of lv.descOutcomes.get(s.id) ?? []) if (r.seq <= lim) note(keyOf(r), usdOfSpend(r.spend))
+    let hasEndedHop = false
+    for (const h of lv.hopsBySel.get(s.id) ?? []) {
+      if (h.seq > lim || h.phase !== "ended") continue
+      hasEndedHop = true
+      note(keyOf(h), usdOfSpend((h.output as { spend?: unknown } | null | undefined)?.spend))
+    }
+    for (const f of lv.failuresBySel.get(s.id) ?? []) if (f.seq <= lim) note(keyOf(f), usdOfSpend(f.spend))
+    if (byCall.size > 0) { let sum = 0; for (const v of byCall.values()) sum += v; return sum }
+    const k = kindOf(s.cell)
+    if ((k === "call" || k === "run") && hasEndedHop && !hasMade) return 0
+    return undefined
+  }
+  const roundUsd = (v: number): number => Math.round(v * 1e6) / 1e6
+  const lookup = (st: UsdState) => (cell: string): number | undefined => {
+    const mv = baseMove(move(cell)), ak = asker(cell), segs = kindOf(cell) === "produce" ? mv.split("/") : [], chId = segs.length >= 3 && st.channelIds.has(segs[segs.length - 1]!) ? segs[segs.length - 1] : undefined
+    const b = st.byCell.get(cell) ?? (ak !== undefined ? st.byAsker.get(mv)?.get(ak) : undefined) ?? st.byMove.get(mv) ?? (chId !== undefined ? st.byChannel.get(chId) : undefined)
+    if (b !== undefined && b.n > 0) return roundUsd(b.sum / b.n)
+    const tpl = mv.startsWith("run/") && mv !== "run/ephemeral" ? idx.byId.get(mv.slice(4)) : undefined
+    if (tpl?.shape === ACTIVITY_TEMPLATE && Array.isArray(tpl.calls) && tpl.calls.length > 0) {
+      const stepUsd = (tpl.calls as Array<{ shape?: unknown }>).map((x) => st.byMove.get(`call/${String(x?.shape ?? "")}`)).filter((x): x is MsBucket => x !== undefined && x.n > 0)
+      if (stepUsd.length === tpl.calls.length) return roundUsd(stepUsd.reduce((a, x) => a + x.sum / x.n, 0))
+    }
+    return undefined
+  }
+  const isHead = asOf >= lv.maxSeq && atSeq >= lv.maxSeq
+  if (isHead && lv.usdState !== undefined && lv.usdState.len <= all.length) {
+    const st = lv.usdState, touched = new Set<string>(); let reset = false
+    for (let i = st.len; i < all.length; i++) { const r = all[i]!; if (isCfg(r) || (r.role === OWNER && r.shape === CHANNEL)) { reset = true; break }; if (r.shape === SELECTION) touched.add(r.id); else if (typeof r.selection_ref === "string" && (r.shape === HOP || r.role === DESCRIBED || (r.shape === FAILURE && r.role === WALK))) touched.add(r.selection_ref) }
+    if (!reset) {
+      for (const sid of touched) { const s = sels.get(sid); if (!s) continue; const prev = st.usdBySel.get(sid); if (prev !== undefined) { applyUsd(st, s, prev, -1); st.usdBySel.delete(sid) }; const u = selUsd(s); if (u !== undefined) { st.usdBySel.set(sid, u); applyUsd(st, s, u, 1) } }
+      st.len = all.length; return lookup(st)
+    }
+  }
+  const channelIds = new Set<string>(); for (const c of upTo(lv.byShape.get(CHANNEL), atSeq, lv.maxSeq)) if (c.role === OWNER) channelIds.add(c.id)
+  const st: UsdState = { len: all.length, channelIds, usdBySel: new Map(), byCell: new Map(), byAsker: new Map(), byMove: new Map(), byChannel: new Map() }
+  for (const s of sels.values()) { const u = selUsd(s); if (u !== undefined) { st.usdBySel.set(s.id, u); applyUsd(st, s, u, 1) } }
+  if (isHead) lv.usdState = st; return lookup(st)
+}, (r) => isCfg(r) || (r.role === OWNER && r.shape === CHANNEL) || r.role === DESCRIBED || (r.shape === HOP && r.phase === "ended") || (r.shape === FAILURE && r.role === WALK))
 type Level = "cell" | "vessel" | "asker" | "move" | "kind" | "none"
 const isSpreadContaminated = (ks: Grade[], match: (x: string) => boolean): boolean => { const byChild = new Map<string, { w: number; win: number }>(); for (const k of ks) for (const [x, g] of k.weights) if (match(x)) { const s = byChild.get(x) ?? { w: 0, win: 0 }; s.w += g; s.win += k.r * g; byChild.set(x, s) }; let minP = Infinity, maxP = -Infinity, n = 0; for (const s of byChild.values()) if (s.w >= 5) { const p = s.win / s.w; if (p < minP) minP = p; if (p > maxP) maxP = p; n++ }; return n >= 2 && (maxP - minP) > 0.4 }
 type CellParts = { move: string; base: string; vessel: string | undefined; asker: string | undefined; kind: string }
@@ -1354,8 +1411,8 @@ const computeUnlockIgIndex = memo(function computeUnlockIgIndexOf(all: Row[], as
   }
   return (cell: string): number | undefined => moveIg.get(baseMove(move(cell)))
 }, (r) => isCfg(r) || r.shape === OUTCOME || r.role === PERSON || r.shape === GAP_OBSERVATION || r.shape === ACTIVITY_TEMPLATE || (r.shape === HOP && r.phase === "ended") || (r.shape === FAILURE && r.role === WALK))
-export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: number, opts?: { psi?: boolean }): Array<Post & { from: Level; psi?: PsiMap; ms?: number; ig?: number }> => {
-  const lv = liveOf(all), idx = indexAt(all, atSeq), byIdR = idx.byId, priors = upTo(lv.byShape.get(PRIOR), atSeq, lv.maxSeq).filter((r) => r.role === OWNER), t = travelAt(all, atSeq), ci = cellIdxOf(all, asOf, atSeq, t), { latest, parts, byCell, byVessel, byMove, byKind, byAsker, anyCell } = ci, psiLookup = opts?.psi === true ? computePsiIndex(all, asOf, atSeq) : undefined, msLookup = opts?.psi === true ? computeMsIndex(all, asOf, atSeq) : undefined, igLookup = opts?.psi === true ? computeUnlockIgIndex(all, asOf, atSeq) : undefined, part = partOf
+export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: number, opts?: { psi?: boolean }): Array<Post & { from: Level; psi?: PsiMap; ms?: number; usd?: number; ig?: number }> => {
+  const lv = liveOf(all), idx = indexAt(all, atSeq), byIdR = idx.byId, priors = upTo(lv.byShape.get(PRIOR), atSeq, lv.maxSeq).filter((r) => r.role === OWNER), t = travelAt(all, atSeq), ci = cellIdxOf(all, asOf, atSeq, t), { latest, parts, byCell, byVessel, byMove, byKind, byAsker, anyCell } = ci, psiLookup = opts?.psi === true ? computePsiIndex(all, asOf, atSeq) : undefined, msLookup = opts?.psi === true ? computeMsIndex(all, asOf, atSeq) : undefined, usdLookup = opts?.psi === true ? computeUsdIndex(all, asOf, atSeq) : undefined, igLookup = opts?.psi === true ? computeUnlockIgIndex(all, asOf, atSeq) : undefined, part = partOf
   const postKey = `${priors.map((r) => r.id).join(",")}|${t?.prior_count}|${t?.surprise_threshold}|${t?.surprise_decay}`; if (ci.postKey !== postKey) { ci.postKey = postKey; ci.postMemo.clear() }
   const isCtx = (c: unknown): c is `context|${string}` => typeof c === "string" && c.startsWith("context|"), isConcept = (c: unknown): c is `concept|${string}` => typeof c === "string" && c.startsWith("concept|"), isRoot = (c: unknown): c is `root:${string}` => typeof c === "string" && c.startsWith("root:"), isObs = (c: unknown): c is `observer:${string}` => typeof c === "string" && c.startsWith("observer:"), obsCal = cells.some(isObs) ? observerStats(all, asOf, atSeq) : undefined
   const conceptStats = new Map<string, StatSum>()
@@ -1363,6 +1420,7 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
     const rootR = new Map<string, number>()
     for (const k of standing(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) for (const id of rootsOfStandingJudged(byIdR.get(k.judged), idx.sels)) rootR.set(id, k.r)
     for (const k of gapObservations(all, asOf, atSeq)) if (k.ok && k.by === DETECTOR) { rootR.set(k.id, k.r); const r = idx.sels.get(k.judged)?.root; if (typeof r === "string") rootR.set(r, k.r) }
+    for (const k of landGrades(all, asOf, atSeq)) if (k.ok && (k.by === PERSON || k.by === DETECTOR)) { const r = idx.sels.get(k.judged)?.root; if (typeof r === "string" && !rootR.has(r)) rootR.set(r, k.r) }
     const seenEpConcept = new Set<string>()
     for (const d of upTo(lv.byRole.get(DESCRIBED), Math.min(asOf, atSeq), lv.maxSeq)) {
       const s = idx.sels.get(String(d.selection_ref ?? ""))
@@ -1446,8 +1504,8 @@ export const foldFrom = (all: Row[], cells: string[], asOf: number, atSeq: numbe
       } else { const self = sum(mine, "cell"); alpha += self.wins; beta += self.losses }
       cached = { alpha, beta, from: mine.length > 0 ? "cell" : coarse }; ci.postMemo.set(c, cached)
     }
-    const psi = psiLookup !== undefined ? psiLookup(c) : undefined, ms = msLookup !== undefined ? msLookup(c) : undefined, ig = igLookup !== undefined ? igLookup(c) : undefined
-    return { cell: c, alpha: cached.alpha, beta: cached.beta, from: cached.from, ...(psi !== undefined ? { psi } : {}), ...(ms !== undefined ? { ms } : {}), ...(ig !== undefined && ig > 0 ? { ig } : {}) }
+    const psi = psiLookup !== undefined ? psiLookup(c) : undefined, ms = msLookup !== undefined ? msLookup(c) : undefined, usd = usdLookup !== undefined ? usdLookup(c) : undefined, ig = igLookup !== undefined ? igLookup(c) : undefined
+    return { cell: c, alpha: cached.alpha, beta: cached.beta, from: cached.from, ...(psi !== undefined ? { psi } : {}), ...(ms !== undefined ? { ms } : {}), ...(usd !== undefined ? { usd } : {}), ...(ig !== undefined && ig > 0 ? { ig } : {}) }
   })
 }
 export const psiFrom = (all: Row[], cells: string[], asOf: number, atSeq: number): PsiMap[] => { const lookup = computePsiIndex(all, asOf, atSeq); return cells.map((c) => lookup(c)) }

@@ -399,10 +399,26 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
   const statsByTpl = allTemplateOwnStats(rows, seq, seq), hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY)
   const keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
   const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
+  const servedSeqByShape = new Map<string, number>()
+  for (const d of lv.servedDetectors) {
+    const sh = String(d.served ?? "")
+    if (sh !== "" && d.seq > (servedSeqByShape.get(sh) ?? -1)) servedSeqByShape.set(sh, d.seq)
+  }
+  const skippedRootsByTpl = new Map<string, Set<string>>()
+  for (const f of lv.byShape.get(FAILURE) ?? []) {
+    if (f.role !== WALK || f.kind !== "skip" || typeof f.template_ref !== "string" || f.template_ref === "") continue
+    const unserved = [f.unserved ?? []].flat().map(String).filter(Boolean)
+    if (unserved.length > 0 && unserved.every((tok) => (servedSeqByShape.get(tok) ?? -1) > f.seq)) continue
+    const ep = String(lv.sels.get(String(f.selection_ref ?? ""))?.root ?? f.root ?? [f.input_refs ?? []].flat()[0] ?? f.id)
+    let set = skippedRootsByTpl.get(f.template_ref)
+    if (set === undefined) { set = new Set(); skippedRootsByTpl.set(f.template_ref, set) }
+    set.add(ep)
+  }
   const provenByKey = new Map<string, { row: Row; rate: number }>(), legacyIds: string[] = [], freshCands: Array<{ row: Row; sigKey: string }> = []
   for (const r of clean) {
     const stats = statsByTpl.get(r.id) ?? { n: 0, alpha: 1, beta: 1, rate: 0.5 }
     if (isRetiredByNegativeLift(stats)) continue
+    if (stats.alpha <= 1 && (skippedRootsByTpl.get(r.id)?.size ?? 0) >= 4) continue
     if (r.sig === undefined) { if (keepsUp) legacyIds.push(r.id); continue }
     const sigKey = sigKeyOf(r)
     if (stats.alpha > 1) { const prev = provenByKey.get(sigKey); if (prev === undefined || stats.rate > prev.rate || (stats.rate === prev.rate && r.seq > prev.row.seq)) provenByKey.set(sigKey, { row: r, rate: stats.rate }) }
@@ -452,7 +468,7 @@ const shared = (w: string): Row[] => {
     const verdictTouches = (r: Row): boolean => sharedCache!.keepsUp !== curKeepsUp() || (r.r === 0 && [r.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))) || [r.input_refs].flat().some((raw) => { const ref = String(raw), tgt = lv.byId.get(ref), rid = String(lv.sels.get(String(tgt?.selection_ref))?.root ?? tgt?.root ?? ref); return lv.byId.get(rid)?.shape === GAP || (lv.selsByRoot.get(rid) ?? []).some((s) => String(s.a ?? "").startsWith("run/") || (lv.made.get(s.id) ?? []).some((m) => m.shape === SHAPE_SCHEMA || m.shape === SHAPE_DESCRIPTION) || (lv.hopsBySel.get(s.id) ?? []).some((h) => h.phase === "started" && sharedCache!.tplFirstShapes.has(String(h.pointer_type)))) })
     for (let i = sharedCache.len; i < rows.length; i++) {
       const r = rows[i]!, hs = r.shape === HOP && r.phase === "ended" ? lv.sels.get(String(r.selection_ref)) : undefined
-      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && verdictTouches(r)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/"))) || (sharedCache.waitWalk && (r.shape === SELECTION || r.role === DESCRIBED || r.shape === HOP))) { dirty = true; break }
+      if (r.role === OWNER || r.shape === ACTIVITY_TEMPLATE || r.shape === SHAPE_SCHEMA || r.shape === SHAPE_DESCRIPTION || r.shape === STABILITY || r.shape === OUTCOME || r.shape === GAP_OBSERVATION || (r.shape === GAP && r.status !== "open") || (r.role === DETECTOR && typeof r.served === "string" && r.served !== "") || ((r.role === PERSON || r.role === DETECTOR) && (r.r === 0 || r.r === 1) && verdictTouches(r)) || (r.shape === HOP && r.phase === "ended" && ((r.output as { shape?: unknown } | undefined)?.shape === GAP_OBSERVATION || (hs !== undefined && [hs.root, hs.pool_refs, hs.input_refs].flat().some((id) => sharedCache!.done.has(String(id)))))) || (r.shape === FAILURE && (r.template_ref !== undefined || String(lv.sels.get(String(r.selection_ref))?.a ?? "").startsWith("run/"))) || (sharedCache.waitWalk && (r.shape === SELECTION || r.role === DESCRIBED || r.shape === HOP))) { dirty = true; break }
     }
     if (!dirty) { sharedCache.len = rows.length; return sharedCache.rows }
   }
