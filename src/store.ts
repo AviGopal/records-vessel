@@ -403,7 +403,10 @@ const admittedEarnedTemplates = (w: string, ok: (t: Row) => boolean, scheduled: 
   const lv = liveOf(rows), sigKeyOf = (r: Row): string => sigKeyCache.get(r) ?? (() => { const sig = r.sig as { in: unknown; out: unknown; where?: unknown } | undefined; const wh = Array.isArray(sig?.where) ? { where: sig.where } : {}; const s = sig === undefined ? `id:${r.id}` : r.role === WALK ? JSON.stringify({ in: sig.in, out: sig.out, ...wh, calls: [r.calls ?? []].flat() }) : JSON.stringify({ in: sig.in, out: sig.out, ...wh, calls: [r.calls ?? []].flat().map((c) => (c as { shape?: unknown } | undefined)?.shape ?? "") }); sigKeyCache.set(r, s); return s })()
   const statsByTpl = allTemplateOwnStats(rows, seq, seq), hasStabRule = (lv.byShape.get(CREDITS) ?? []).some((r) => r.role === OWNER && String(r.target) === STABILITY)
   const keepsUp = ((lv.byShape.get(STABILITY) ?? []).sort((a, b) => a.seq - b.seq).at(-1) ?? (hasStabRule ? computeStability(rows) : undefined))?.keeps_up !== false
-  const clean = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
+  const allEarned = (lv.byShape.get(ACTIVITY_TEMPLATE) ?? []).filter((r) => (r.role === DESCRIBED || r.role === WALK) && lv.sels.get(String(r.selection_ref))?.writer === w && !scheduled.has(r.id) && isCleanEarnedTemplate(r) && ok(r))
+  const supIds = new Set(allEarned.flatMap((r) => [r.supersedes ?? []].flat()).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))
+  const supKeys = new Set<string>(); for (const id of supIds) { const old = lv.byId.get(id); if (old) supKeys.add(sigKeyOf(old)) }
+  const clean = allEarned.filter((r) => !supIds.has(r.id) && !supKeys.has(sigKeyOf(r)))
   const servedSeqByShape = new Map<string, number>()
   for (const d of lv.servedDetectors) {
     const sh = String(d.served ?? "")

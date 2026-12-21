@@ -156,9 +156,20 @@ describe("Compositional fault isolation & per-schema confidence lifecycle", () =
         store.write({ shape: "outcome", r: 1, input_refs: [ans.id] }, "person", "person");
       }
       const schemaStats = F.allSchemaOwnStats(store.rows, store.lastSeq(), store.lastSeq());
+      const wWin = store.write({ shape: "world_changed", what: "tpl-win", kind: "ui", input_refs: [] }, "person", "person").body;
+      const sCall = store.write({ shape: "selection", arm: "treated", root: wWin.id, a: "call/fs_read", cell: "call/fs_read|world_changed", pool_refs: [wWin.id], input_refs: [] }, "walk-vessel", "walk").body;
+      store.write({ shape: "hop", call_id: "c-fs-1", phase: "started", kind: "call", selection_ref: sCall.id, pointer_type: "fs_read", input_refs: [sCall.id] }, "walk-vessel", "walk");
+      store.write({ shape: "hop", call_id: "c-fs-1", phase: "ended", kind: "call", selection_ref: sCall.id, pointer_type: "fs_read", output: { shape: "fileContent", content: "ok" }, input_refs: [sCall.id] }, "walk-vessel", "walk");
+      const sAnsT = store.write({ shape: "selection", arm: "treated", root: wWin.id, a: "produce/answer/ch1", cell: "produce/answer/ch1|world_changed", pool_refs: [wWin.id], input_refs: [] }, "walk-vessel", "walk").body;
+      const ansT = store.write({ shape: "answer", text: "ok", selection_ref: sAnsT.id, root: wWin.id, input_refs: [wWin.id] }, "described-shape-vessel", "described").body;
+      store.write({ shape: "outcome", r: 1, input_refs: [ansT.id] }, "person", "person");
+      const tBroad = store.write({ shape: "activity_template", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "fs_read", pointer: { path: "a.ts" } }], selection_ref: sCoin.id, root: wWin.id, input_refs: [wWin.id] }, "walk-vessel", "walk").body;
+      const tWrap = store.write({ shape: "activity_template", sig: { in: ["world_changed"], out: ["fileContent"] }, calls: [{ shape: "activity_template", pointer: { template_ref: tBroad.id } }], selection_ref: sCoin.id, root: wWin.id, input_refs: [wWin.id] }, "walk-vessel", "walk").body;
+      const tNarrow = store.write({ shape: "activity_template", supersedes: [tBroad.id], sig: { in: ["world_changed"], out: ["fileContent"], where: [{ kind: "ui" }] }, calls: [{ shape: "fs_read", pointer: { path: "a.ts" } }], selection_ref: sCoin.id, root: wWin.id, input_refs: [wWin.id] }, "walk-vessel", "walk").body;
       const ep = store.episodes("walk-vessel");
       const sharedSchemaTargets = ep.shared.filter((r) => r.shape === "shape_schema" && r.role === "described").map((r) => String(r.target));
-      console.log(JSON.stringify({ noisy: schemaStats.get("noisy_s"), sharedSchemaTargets }));
+      const sharedTplIds = ep.shared.filter((r) => r.shape === "activity_template").map((r) => r.id);
+      console.log(JSON.stringify({ noisy: schemaStats.get("noisy_s"), sharedSchemaTargets, sharedTplIds, tBroadId: tBroad.id, tWrapId: tWrap.id, tNarrowId: tNarrow.id }));
     `
     try {
       const proc = Bun.spawn([process.execPath, "-e", script], {
@@ -181,12 +192,15 @@ describe("Compositional fault isolation & per-schema confidence lifecycle", () =
       const rc = await proc.exited
       expect({ rc, errText }).toEqual({ rc: 0, errText: "" })
       const lastLine = outText.trim().split(/\r?\n/).at(-1) ?? "{}"
-      const parsed = JSON.parse(lastLine) as { noisy?: { n: number; beta: number }; sharedSchemaTargets: string[] }
+      const parsed = JSON.parse(lastLine) as { noisy?: { n: number; beta: number }; sharedSchemaTargets: string[]; sharedTplIds: string[]; tBroadId: string; tWrapId: string; tNarrowId: string }
       expect(parsed.noisy?.n).toBe(8)
       expect(parsed.noisy!.beta).toBeGreaterThan(4)
       expect(parsed.sharedSchemaTargets).toContain("narrow_s")
       expect(parsed.sharedSchemaTargets).not.toContain("broad_s")
       expect(parsed.sharedSchemaTargets).not.toContain("noisy_s")
+      expect(parsed.sharedTplIds).toContain(parsed.tNarrowId)
+      expect(parsed.sharedTplIds).not.toContain(parsed.tBroadId)
+      expect(parsed.sharedTplIds).not.toContain(parsed.tWrapId)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
