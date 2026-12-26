@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { Refused } from "./dispatch"
+import { liveOf } from "./fold"
 import { DESCRIBED, DETECTOR, WALK } from "./shapes"
 import type { Row } from "./store"
 
@@ -23,6 +24,7 @@ export const READ_INPUTS = {
   properties: {
     shape: { type: "string", minLength: 1, maxLength: 80, description: "Filter rows to this shape (e.g. selection, hop, failure, activity_template, gap)." },
     ids: { type: "array", items: { type: "string" }, description: "Fetch exact rows by id." },
+    call_ids: { type: "array", items: { type: "string" }, description: "Fetch hop rows matching any of these call_id values." },
     refs_to: { type: "string", description: "Filter rows whose input_refs cite this row id." },
     where: { type: "object", additionalProperties: true, description: "Exact field equality filters on rows." },
     after_seq: { type: "integer", minimum: 0, description: "Return only rows with seq strictly greater than after_seq." },
@@ -72,7 +74,7 @@ const valuesAt = (row: unknown, path: string[]): unknown[] => {
   return at.flatMap((v) => (Array.isArray(v) ? v : [v]))
 }
 export const summarize = (rows: Row[], shape: string, fields: string[], top?: number): Summary => {
-  const n = Math.min(Math.max(1, Math.floor(Number(top ?? TOP_MAX))), TOP_MAX), of = rows.filter((r) => r.shape === shape), out: Record<string, FieldSummary> = Object.create(null) as Record<string, FieldSummary>
+  const n = Math.min(Math.max(1, Math.floor(Number(top ?? TOP_MAX))), TOP_MAX), of = liveOf(rows).byShape.get(shape) ?? [], out: Record<string, FieldSummary> = Object.create(null) as Record<string, FieldSummary>
   for (const f of fields.slice(0, FIELDS_MAX).map(String)) {
     if (f.split(".").some((seg) => NEVER.test(seg))) { out[f] = { refused: "who wrote a row, or a key, is never summarized" }; continue }
     const counts = new Map<string, number>(); let missing = 0, long = 0, withheld = 0
